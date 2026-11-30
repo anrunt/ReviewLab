@@ -34,3 +34,5 @@ export const reviewReportSchema = z.strictObject({
   findings: z.array(findingSchema),
   limitations: z.string(),
 });
+
+export type ReviewReport = z.infer<typeof reviewReportSchema>;

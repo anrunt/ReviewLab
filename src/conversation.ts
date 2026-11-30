@@ -1,22 +1,27 @@
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, open, rmdir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from "@earendil-works/chord/context";
+import { stripVTControlCharacters } from "node:util";
+import { BACKGROUND_CONTEXT, withAbortSignal, withCancel, type Context } from "@earendil-works/chord/context";
 import { createModels, type Models } from "@earendil-works/pi-ai/models";
 import {
   AssistantEntry,
   createRegistry,
   defineExtension,
   Harness,
+  ToolResultEntry,
   type Conversation,
   type ConversationId,
+  type EntryId,
   type HarnessOptions,
   type Registry,
   type Storage,
+  type Submission,
   type SubmissionRecord,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { getConversationModelRuntime, getDataDir } from "./auth.js";
+import { createReviewHooks } from "./review-hooks.js";
 import { submitReviewReportTool } from "./review-report-tool.js";
 import { ReviewDoc, type ReviewInput, type ReviewState } from "./review-state.js";
 import { createMergeBaseReadTool, createSnapshotListTool, createSnapshotReadTool, createSnapshotSearchTool } from "./snapshot-tools.js";
@@ -26,7 +31,11 @@ const MODEL = { provider: "openai", modelId: "gpt-6.1-sol" };
 
 const CONVERSATION_TIMEOUT_MS = 150_000;
 
+const REPORT_REJECTION_LIMIT = 2;
+
 class ConversationError extends Error {}
+
+class ReportRejectionLimitError extends ConversationError {}
 
 export class ReviewConversation {
   private constructor(
@@ -97,17 +106,28 @@ export class ReviewConversation {
 
   async findAnalysisSubmission() {
     const requestId = this.state.requestId;
+    const { context } = this.resources;
 
     if (requestId === null) {
       throw new ConversationError(`Review ${this.conversation.id} has no saved request ID.`);
     }
 
     try {
-      return await this.conversation.commit(
+      const submission = await this.conversation.commit(
         (tx) => tx.submissionByRequest(this.conversation.id, requestId),
-        this.resources.context,
+        context,
       );
-    } catch {
+
+      if (!submission || submission.status === "unanswered") {
+        await checkReportRejectionLimit(this.conversation, this.state, context);
+      }
+
+      return submission;
+    } catch (error) {
+      if (error instanceof ConversationError) {
+        throw error;
+      }
+
       throw new ConversationError("Failed to look up the saved analysis submission.");
     }
   }
@@ -116,7 +136,7 @@ export class ReviewConversation {
     const context = withAbortSignal(AbortSignal.timeout(CONVERSATION_TIMEOUT_MS), BACKGROUND_CONTEXT);
 
     try {
-      return await readAnswer(this.conversation, submission, context);
+      return await readAnswer(this.conversation, this.resources.harness, submission, context);
     } catch (error) {
       if (error instanceof ConversationError) {
         throw error;
@@ -131,7 +151,7 @@ export class ReviewConversation {
 
     await this.prepareAnalysisRuntime(analysisContext);
 
-    return submitConversation(this.conversation, JSON.stringify(this.state.input.files));
+    return submitConversation(this.conversation, this.resources.harness, JSON.stringify(this.state.input.files));
   }
 
   async retryAnalysis(previous: SubmissionRecord) {
@@ -143,7 +163,7 @@ export class ReviewConversation {
 
     await this.prepareAnalysisRuntime(context);
 
-    return submitConversation(this.conversation, JSON.stringify(this.state.input.files), previous.requestId);
+    return submitConversation(this.conversation, this.resources.harness, JSON.stringify(this.state.input.files), previous.requestId);
   }
 
   async waitForAnalysisSubmission(record: SubmissionRecord) {
@@ -177,8 +197,12 @@ export class ReviewConversation {
 
       await this.prepareAnalysisRuntime(context, this.conversation.id);
 
-      return await submission.wait(context);
+      return await waitForAnalysisResult(this.conversation, this.resources.harness, submission, context);
     } catch (error) {
+      if (error instanceof ReportRejectionLimitError) {
+        throw error;
+      }
+
       if (timedOut) {
         throw new ConversationError(`Waiting for the analysis exceeded its ${CONVERSATION_TIMEOUT_MS / 1000}-second time limit.`);
       }
@@ -354,7 +378,7 @@ async function readReviewState(conversation: Conversation, harness: Harness, con
   return { ...state, input };
 }
 
-async function submitConversation(conversation: Conversation, content: string, previousRequestId?: string) {
+async function submitConversation(conversation: Conversation, harness: Harness, content: string, previousRequestId?: string) {
   if (!content.trim()) {
     throw new ConversationError("Conversation input must not be empty.");
   }
@@ -403,7 +427,7 @@ async function submitConversation(conversation: Conversation, content: string, p
 
     submissionInProgress = true;
     const submission = await conversation.submit({ type: "input", content, requestId }, context);
-    const settled = await submission.wait(context);
+    const settled = await waitForAnalysisResult(conversation, harness, submission, context);
     submissionInProgress = false;
 
     if (settled.status === "unanswered") {
@@ -414,10 +438,14 @@ async function submitConversation(conversation: Conversation, content: string, p
       throw new ConversationError("The input was saved but ended without an answer.");
     }
 
-    const text = await readAnswer(conversation, settled, context);
+    const text = await readAnswer(conversation, harness, settled, context);
 
     return { text };
   } catch (error) {
+    if (error instanceof ReportRejectionLimitError) {
+      throw error;
+    }
+
     if (submissionInProgress) {
       try {
         await conversation.abort(withAbortSignal(AbortSignal.timeout(10_000), BACKGROUND_CONTEXT));
@@ -444,11 +472,19 @@ async function submitConversation(conversation: Conversation, content: string, p
 
 async function readAnswer(
   conversation: Conversation,
+  harness: Harness,
   record: SubmissionRecord,
   context: Context,
 ) {
   if (record.type !== "input" || record.status !== "done" || record.conversationId !== conversation.id) {
     throw new ConversationError("The saved submission does not contain a completed answer.");
+  }
+
+  const state = await harness.snapshot(ReviewDoc, conversation.id, context);
+  await checkReportRejectionLimit(conversation, state, context);
+
+  if (!state?.report) {
+    throw new ConversationError("The model finished without submitting a validated review report.");
   }
 
   const answer = await conversation.commit(
@@ -479,6 +515,84 @@ async function readAnswer(
   return text;
 }
 
+async function waitForAnalysisResult(conversation: Conversation, harness: Harness, submission: Submission, context: Context) {
+  const watch = await harness.watchDoc(ReviewDoc, conversation.id, context);
+
+  if (!watch) {
+    throw new ConversationError("The saved review state was not found.");
+  }
+
+  const wait = withCancel(context);
+
+  try {
+    let rejectedEntryId = getReportRejectionLimitEntryId(watch.value);
+
+    if (rejectedEntryId === undefined) {
+      const reportRejected = new Promise<EntryId>((resolve) => {
+        watch.start(async (state) => {
+          const entryId = getReportRejectionLimitEntryId(state);
+
+          if (entryId !== undefined) {
+            resolve(entryId);
+          }
+        });
+      });
+
+      const result = await Promise.race([reportRejected, submission.wait(wait.context)]);
+
+      if (typeof result !== "number") {
+        if (result.status === "unanswered") {
+          const state = await harness.snapshot(ReviewDoc, conversation.id, context);
+          await checkReportRejectionLimit(conversation, state, context);
+        }
+
+        return result;
+      }
+
+      rejectedEntryId = result;
+    }
+
+    wait.cancel();
+
+    const stopContext = withAbortSignal(AbortSignal.timeout(10_000), BACKGROUND_CONTEXT);
+
+    try {
+      await conversation.abort(stopContext);
+    } catch {
+      throw new ReportRejectionLimitError("The review report was rejected after one correction. Could not confirm that the conversation stopped.");
+    }
+
+    throw await readReportRejectionError(conversation, rejectedEntryId, stopContext);
+  } finally {
+    wait.cancel();
+    await watch.stop();
+  }
+}
+
+async function checkReportRejectionLimit(conversation: Conversation, state: Readonly<ReviewState> | null | undefined, context: Context) {
+  const entryId = getReportRejectionLimitEntryId(state);
+
+  if (entryId !== undefined) {
+    throw await readReportRejectionError(conversation, entryId, context);
+  }
+}
+
+function getReportRejectionLimitEntryId(state: Readonly<ReviewState> | null | undefined) {
+  const ids = state?.rejectedReportResultIds ?? [];
+
+  return ids.length >= REPORT_REJECTION_LIMIT ? ids.at(-1) : undefined;
+}
+
+async function readReportRejectionError(conversation: Conversation, entryId: EntryId, context: Context) {
+  const entry = await conversation.commit((tx) => tx.entry(ToolResultEntry, entryId), context).catch(() => undefined);
+  const diagnostic = entry?.data?.diagnostics.find(({ code }) => code === "invalid_arguments");
+  const detail = diagnostic && stripVTControlCharacters(diagnostic.message.split("\n\nReceived arguments:\n", 1)[0]).trim();
+
+  const message = "The review report was rejected after one correction.";
+
+  return new ReportRejectionLimitError(detail ? `${message}\n${detail}` : message);
+}
+
 async function configureReviewTools(conversation: Conversation, registry: Registry, input: ReviewInput, context: Context) {
   const snapshotPath = getSnapshotPath(conversation.id);
 
@@ -490,7 +604,11 @@ async function configureReviewTools(conversation: Conversation, registry: Regist
     submitReviewReportTool,
   ];
 
-  registry.install(defineExtension({ name: "repo_snapshot", tools }));
+  registry.install(defineExtension({
+    name: "repo_snapshot",
+    tools,
+    hooks: createReviewHooks(conversation),
+  }));
 
   await conversation.configure({ tools }, context);
 }

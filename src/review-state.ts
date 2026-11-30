@@ -1,5 +1,6 @@
-import { defineDoc } from "@earendil-works/pi-durable";
+import { defineDoc, type EntryId, type TaskId } from "@earendil-works/pi-durable";
 import type { getPullRequest, getPullRequestFiles } from "./github.js";
+import type { ReviewReport } from "./review-report.js";
 
 export type ReviewInput = {
   owner: string;
@@ -15,11 +16,15 @@ export type ReviewState = {
   stage: "preparing_snapshot" | "snapshot_ready" | "analyzing";
   requestId: string | null;
   lastError: string | null;
+  reportToolResultId: EntryId | null;
+  reportReminderTaskId: TaskId | null;
+  rejectedReportResultIds: EntryId[];
+  report: ReviewReport | null;
 };
 
 export const ReviewDoc = defineDoc<ReviewState>({
   kind: "app.review",
-  version: 1,
+  version: 4,
   scope: "conversation",
   history: "latest",
   fork: "initial",
@@ -28,6 +33,10 @@ export const ReviewDoc = defineDoc<ReviewState>({
     stage: "preparing_snapshot",
     requestId: null,
     lastError: null,
+    reportToolResultId: null,
+    reportReminderTaskId: null,
+    rejectedReportResultIds: [],
+    report: null,
   }),
   checkpointWhen: () => false,
 });

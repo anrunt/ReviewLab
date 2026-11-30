@@ -2,6 +2,7 @@ import { defineTool, type ConversationId } from "@earendil-works/pi-durable";
 import { z } from "zod";
 import { validateReviewPatch } from "./review-patch.js";
 import { reviewReportSchema } from "./review-report.js";
+import { ReviewDoc } from "./review-state.js";
 import { readSnapshotFile } from "./snapshot-tools.js";
 import { getSnapshotPath } from "./snapshot.js";
 
@@ -10,7 +11,13 @@ export const submitReviewReportTool = defineTool({
   description: "Submit the complete review report after finishing the analysis.",
   parameters: z.toJSONSchema(reviewReportSchema, { io: "input" }),
   async execute(args, api, context) {
-    await submitReviewReport(args, api.conversationId, context.abortSignal);
+    const report = await submitReviewReport(args, api.conversationId, context.abortSignal);
+
+    await api.commit(async (tx) => {
+      const state = await tx.doc(ReviewDoc, api.conversationId);
+
+      state.report = report;
+    }, context);
 
     return {
       output: [{ type: "text", text: "Review report structure, locations and proposed diffs validated." }],
