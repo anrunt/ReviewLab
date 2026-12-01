@@ -5,6 +5,8 @@ import { dirname } from "node:path";
 
 const MAX_PATCH_LINES = 30;
 
+export class ReviewPatchValidationError extends Error {}
+
 export async function validateReviewPatch(
   snapshotPath: string,
   filePath: string,
@@ -18,41 +20,41 @@ export async function validateReviewPatch(
   const details = await runGitApply(snapshotDirectory, diff, ["--numstat", "--summary", "-z"], signal);
 
   if (details === null) {
-    throw new Error("Git could not read the proposed diff.");
+    throw new ReviewPatchValidationError("Git could not read the proposed diff.");
   }
 
   const [statistics, summary, ...otherEntries] = details.split("\0");
 
   if (!statistics || summary === undefined || otherEntries.length > 0) {
-    throw new Error("Patch must change exactly one file.");
+    throw new ReviewPatchValidationError("Patch must change exactly one file.");
   }
 
   if (summary.startsWith(" rename ") || summary.startsWith(" copy ")) {
-    throw new Error("Patch must change one file without renaming or copying it.");
+    throw new ReviewPatchValidationError("Patch must change one file without renaming or copying it.");
   }
 
   const match = /^(\d+)\t(\d+)\t([\s\S]+)$/.exec(statistics);
 
   if (!match) {
-    throw new Error("Patch must contain text changes with countable lines.");
+    throw new ReviewPatchValidationError("Patch must contain text changes with countable lines.");
   }
 
   const [, addedLines, removedLines, patchPath] = match;
 
   if (patchPath !== filePath) {
-    throw new Error(`Patch changes ${JSON.stringify(patchPath)}, but the finding points to ${JSON.stringify(filePath)}.`);
+    throw new ReviewPatchValidationError(`Patch changes ${JSON.stringify(patchPath)}, but the finding points to ${JSON.stringify(filePath)}.`);
   }
 
   const changedLines = Number(addedLines) + Number(removedLines);
 
   if (changedLines > MAX_PATCH_LINES) {
-    throw new Error(`Patch changes ${changedLines} lines. The maximum is ${MAX_PATCH_LINES}.`);
+    throw new ReviewPatchValidationError(`Patch changes ${changedLines} lines. The maximum is ${MAX_PATCH_LINES}.`);
   }
 
   const check = await runGitApply(snapshotDirectory, diff, ["--check"], signal);
 
   if (check === null) {
-    throw new Error(`Patch does not apply to ${JSON.stringify(filePath)} in the review snapshot.`);
+    throw new ReviewPatchValidationError(`Patch does not apply to ${JSON.stringify(filePath)} in the review snapshot.`);
   }
 }
 
@@ -62,12 +64,13 @@ function runGitApply(snapshotPath: string, diff: string, options: string[], sign
   env.GIT_CEILING_DIRECTORIES = dirname(snapshotPath);
   env.GIT_CONFIG_GLOBAL = devNull;
   env.GIT_CONFIG_NOSYSTEM = "1";
+  env.LC_ALL = "C";
 
   return new Promise<string | null>((resolve, reject) => {
     let inputFailed = false;
 
-    const child = execFile("git", ["apply", ...options, "-"], { cwd: snapshotPath, env, signal }, (error, stdout) => {
-      if (error && typeof error.code === "number") {
+    const child = execFile("git", ["apply", ...options, "-"], { cwd: snapshotPath, env, signal }, (error, stdout, stderr) => {
+      if (!signal?.aborted && error && typeof error.code === "number" && isRejectedPatch(stderr)) {
         resolve(null);
 
         return;
@@ -86,5 +89,35 @@ function runGitApply(snapshotPath: string, diff: string, options: string[], sign
       inputFailed = true;
     });
     child.stdin?.end(diff);
+  });
+}
+
+function isRejectedPatch(stderr: string) {
+  const invalidPatchPrefixes = [
+    "No valid patches in input",
+    "unrecognized input",
+    "corrupt patch",
+    "corrupt binary patch",
+    "unrecognized binary patch",
+    "patch fragment without header",
+    "patch with only garbage",
+    "patch too large",
+    "unable to find filename in patch",
+    "git diff header lacks filename information",
+    "git apply: bad git-diff",
+    "invalid mode on line",
+    "invalid path",
+    "removal patch leaves file contents",
+  ];
+
+  return stderr.split(/\r?\n/).some((line) => {
+    const message = /^(?:error|fatal): (.+)$/.exec(line)?.[1];
+
+    return message !== undefined && (
+      invalidPatchPrefixes.some((prefix) => message.startsWith(prefix)) ||
+      /^(?:new file .+ depends on old contents|deleted file .+ still has contents)$/.test(message) ||
+      /^(?:affected file .+ is|reading from .+) beyond a symbolic link$/.test(message) ||
+      /: (?:patch does not apply|already exists in working directory|wrong type)$/.test(message)
+    );
   });
 }

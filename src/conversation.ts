@@ -22,7 +22,7 @@ import {
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { getConversationModelRuntime, getDataDir } from "./auth.js";
 import { createReviewHooks } from "./review-hooks.js";
-import { submitReviewReportTool } from "./review-report-tool.js";
+import { isReportRejectionCode, submitReviewReportTool } from "./review-report-tool.js";
 import { ReviewDoc, type ReviewInput, type ReviewState } from "./review-state.js";
 import { createMergeBaseReadTool, createSnapshotListTool, createSnapshotReadTool, createSnapshotSearchTool } from "./snapshot-tools.js";
 import { getSnapshotPath } from "./snapshot.js";
@@ -585,8 +585,12 @@ function getReportRejectionLimitEntryId(state: Readonly<ReviewState> | null | un
 
 async function readReportRejectionError(conversation: Conversation, entryId: EntryId, context: Context) {
   const entry = await conversation.commit((tx) => tx.entry(ToolResultEntry, entryId), context).catch(() => undefined);
-  const diagnostic = entry?.data?.diagnostics.find(({ code }) => code === "invalid_arguments");
-  const detail = diagnostic && stripVTControlCharacters(diagnostic.message.split("\n\nReceived arguments:\n", 1)[0]).trim();
+
+  const detail = (entry?.data?.diagnostics ?? [])
+    .filter(({ code }) => isReportRejectionCode(code))
+    .map(({ message }) => stripVTControlCharacters(message.split("\n\nReceived arguments:\n", 1)[0]).trim())
+    .filter(Boolean)
+    .join("\n");
 
   const message = "The review report was rejected after one correction.";
 

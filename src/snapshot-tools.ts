@@ -25,7 +25,7 @@ type SnapshotTextMatch = {
   line: string;
 };
 
-class SnapshotFilePathError extends Error {}
+export class SnapshotFilePathError extends Error {}
 
 export function createSnapshotReadTool(snapshotPath: string) {
   return defineTool({

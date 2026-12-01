@@ -9,7 +9,7 @@ import {
   type TaskId,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { submitReviewReportTool } from "./review-report-tool.js";
+import { isReportRejectionCode, submitReviewReportTool } from "./review-report-tool.js";
 import { ReviewDoc } from "./review-state.js";
 
 const REPORT_REMINDER = "Submit the complete review using submit_review_report now.";
@@ -29,7 +29,7 @@ export function createReviewHooks(conversation: Conversation) {
               state.reportToolResultId = entryId;
             }
 
-            const rejected = result.isError && entry?.data?.diagnostics.some(({ code }) => code === "invalid_arguments");
+            const rejected = result.isError && entry?.data?.diagnostics.some(({ code }) => isReportRejectionCode(code));
 
             if (rejected && !state.rejectedReportResultIds.includes(entryId)) {
               state.rejectedReportResultIds.push(entryId);
