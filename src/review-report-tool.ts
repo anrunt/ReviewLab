@@ -1,13 +1,24 @@
 import { stat } from "node:fs/promises";
 import { defineTool, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { z } from "zod";
-import { ReviewPatchValidationError, validateReviewPatch } from "./review-patch.js";
+import { ReviewPatchExecutionError, ReviewPatchValidationError, validateReviewPatch } from "./review-patch.js";
 import { reviewReportSchema, type ReviewReport } from "./review-report.js";
 import { ReviewDoc } from "./review-state.js";
 import { readSnapshotFile, SnapshotFilePathError } from "./snapshot-tools.js";
 import { getSnapshotPath } from "./snapshot.js";
 
 const REPORT_VALIDATION_FAILED = "report_validation_failed";
+
+const reportTechnicalMessages = {
+  report_execution_failed: "A technical error prevented the review report tool from completing.",
+  report_git_failed: "Could not run Git to validate a proposed patch. Check that Git is installed and available on PATH and that the review snapshot is accessible.",
+  report_snapshot_unavailable: "Could not read the repository snapshot to validate the review report. Check that the snapshot exists and is readable.",
+  report_storage_failed: "Could not save the validated review report. Check the application data directory permissions and available disk space.",
+};
+
+type ReportTechnicalCode = keyof typeof reportTechnicalMessages;
+
+class ReviewSnapshotReadError extends Error {}
 
 export const submitReviewReportTool = defineTool({
   name: "submit_review_report",
@@ -25,18 +36,41 @@ export const submitReviewReportTool = defineTool({
     }
 
     const report = parsed.data;
-    const snapshotPath = getSnapshotPath(api.conversationId);
-    const errors = await validateReportFindings(report, snapshotPath, context.abortSignal);
+    let errors: string[];
+
+    try {
+      const snapshotPath = getSnapshotPath(api.conversationId);
+
+      errors = await validateReportFindings(report, snapshotPath, context.abortSignal);
+    } catch (error) {
+      context.abortSignal?.throwIfAborted();
+
+      if (error instanceof ReviewPatchExecutionError && error.phase === "git") {
+        return failReport("report_git_failed");
+      }
+
+      if (error instanceof ReviewSnapshotReadError || error instanceof ReviewPatchExecutionError) {
+        return failReport("report_snapshot_unavailable");
+      }
+
+      return failReport("report_execution_failed");
+    }
 
     if (errors.length > 0) {
       return rejectReport(errors);
     }
 
-    await api.commit(async (tx) => {
-      const state = await tx.doc(ReviewDoc, api.conversationId);
+    try {
+      await api.commit(async (tx) => {
+        const state = await tx.doc(ReviewDoc, api.conversationId);
 
-      state.report = report;
-    }, context);
+        state.report = report;
+      }, context);
+    } catch {
+      context.abortSignal?.throwIfAborted();
+
+      return failReport("report_storage_failed");
+    }
 
     return {
       output: [{ type: "text", text: "Review report structure, locations and proposed diffs validated." }],
@@ -46,6 +80,18 @@ export const submitReviewReportTool = defineTool({
 
 export function isReportRejectionCode(code: string | undefined) {
   return code === "invalid_arguments" || code === REPORT_VALIDATION_FAILED;
+}
+
+export function getReportTechnicalErrorMessage(code: string | undefined) {
+  if (code === "tool_error") {
+    return reportTechnicalMessages.report_execution_failed;
+  }
+
+  if (code !== undefined && Object.hasOwn(reportTechnicalMessages, code)) {
+    return reportTechnicalMessages[code as ReportTechnicalCode];
+  }
+
+  return undefined;
 }
 
 async function validateReportFindings(report: ReviewReport, snapshotPath: string, signal: AbortSignal | undefined) {
@@ -79,7 +125,7 @@ async function validateReportFindings(report: ReviewReport, snapshotPath: string
         }
       }
 
-      throw new Error(`Could not read ${JSON.stringify(filePath)} from the review snapshot.`, { cause: error });
+      throw new ReviewSnapshotReadError();
     }
 
     const lines = content.split("\n");
@@ -116,5 +162,12 @@ function rejectReport(errors: string[]): ToolExecutionResult {
       code: REPORT_VALIDATION_FAILED,
       message,
     })),
+  };
+}
+
+function failReport(code: ReportTechnicalCode): ToolExecutionResult {
+  return {
+    isError: true,
+    diagnostics: [{ severity: "error", code, message: reportTechnicalMessages[code] }],
   };
 }

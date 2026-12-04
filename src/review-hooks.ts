@@ -9,7 +9,7 @@ import {
   type TaskId,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { isReportRejectionCode, submitReviewReportTool } from "./review-report-tool.js";
+import { getReportTechnicalErrorMessage, isReportRejectionCode, submitReviewReportTool } from "./review-report-tool.js";
 import { ReviewDoc } from "./review-state.js";
 
 const REPORT_REMINDER = "Submit the complete review using submit_review_report now.";
@@ -18,7 +18,7 @@ export function createReviewHooks(conversation: Conversation) {
   return [hook(GenerationTask, {
     async afterTools(_assistantEntryId, resultEntryIds, _api, context) {
       await conversation.commit(async (tx) => {
-        for (const entryId of resultEntryIds) {
+        for (const entryId of resultEntryIds.toSorted((left, right) => left - right)) {
           const entry = await tx.entry(ToolResultEntry, entryId);
           const result = entry?.model?.[0];
 
@@ -29,10 +29,22 @@ export function createReviewHooks(conversation: Conversation) {
               state.reportToolResultId = entryId;
             }
 
-            const rejected = result.isError && entry?.data?.diagnostics.some(({ code }) => isReportRejectionCode(code));
+            if (result.isError) {
+              const diagnostics = entry?.data?.diagnostics ?? [];
+              const rejected = diagnostics.some(({ code }) => isReportRejectionCode(code));
 
-            if (rejected && !state.rejectedReportResultIds.includes(entryId)) {
-              state.rejectedReportResultIds.push(entryId);
+              if (rejected && !state.rejectedReportResultIds.includes(entryId)) {
+                state.rejectedReportResultIds.push(entryId);
+              }
+
+              for (const { code } of diagnostics) {
+                const message = getReportTechnicalErrorMessage(code);
+
+                if (message !== undefined) {
+                  state.lastError = message;
+                  break;
+                }
+              }
             }
           }
         }

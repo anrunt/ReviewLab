@@ -7,6 +7,12 @@ const MAX_PATCH_LINES = 30;
 
 export class ReviewPatchValidationError extends Error {}
 
+export class ReviewPatchExecutionError extends Error {
+  constructor(readonly phase: "snapshot" | "git") {
+    super(phase === "snapshot" ? "Could not access the review snapshot." : "Could not run Git to validate the patch.");
+  }
+}
+
 export async function validateReviewPatch(
   snapshotPath: string,
   filePath: string,
@@ -14,7 +20,8 @@ export async function validateReviewPatch(
   signal: AbortSignal | undefined,
 ) {
   const snapshotDirectory = await realpath(snapshotPath).catch(() => {
-    throw new Error("Could not access the review snapshot to validate the patch.");
+    signal?.throwIfAborted();
+    throw new ReviewPatchExecutionError("snapshot");
   });
 
   const details = await runGitApply(snapshotDirectory, diff, ["--numstat", "--summary", "-z"], signal);
@@ -70,14 +77,20 @@ function runGitApply(snapshotPath: string, diff: string, options: string[], sign
     let inputFailed = false;
 
     const child = execFile("git", ["apply", ...options, "-"], { cwd: snapshotPath, env, signal }, (error, stdout, stderr) => {
-      if (!signal?.aborted && error && typeof error.code === "number" && isRejectedPatch(stderr)) {
+      if (signal?.aborted) {
+        reject(signal.reason);
+
+        return;
+      }
+
+      if (error && typeof error.code === "number" && isRejectedPatch(stderr)) {
         resolve(null);
 
         return;
       }
 
       if (error || inputFailed) {
-        reject(new Error("Could not run Git to validate the patch. Check that Git is installed and the snapshot is accessible."));
+        reject(new ReviewPatchExecutionError("git"));
 
         return;
       }
