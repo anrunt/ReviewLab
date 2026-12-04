@@ -5,7 +5,6 @@ import { stripVTControlCharacters } from "node:util";
 import { BACKGROUND_CONTEXT, withAbortSignal, withCancel, type Context } from "@earendil-works/chord/context";
 import { createModels, type Models } from "@earendil-works/pi-ai/models";
 import {
-  AssistantEntry,
   createRegistry,
   defineExtension,
   Harness,
@@ -132,11 +131,11 @@ export class ReviewConversation {
     }
   }
 
-  async readSavedAnswer(submission: SubmissionRecord) {
+  async readSavedReport(submission: SubmissionRecord) {
     const context = withAbortSignal(AbortSignal.timeout(CONVERSATION_TIMEOUT_MS), BACKGROUND_CONTEXT);
 
     try {
-      return await readAnswer(this.conversation, this.resources.harness, submission, context);
+      return await readReport(this.conversation, this.resources.harness, submission, context);
     } catch (error) {
       if (error instanceof ConversationError) {
         throw error;
@@ -438,9 +437,7 @@ async function submitConversation(conversation: Conversation, harness: Harness, 
       throw new ConversationError("The input was saved but ended without an answer.");
     }
 
-    const text = await readAnswer(conversation, harness, settled, context);
-
-    return { text };
+    return await readReport(conversation, harness, settled, context);
   } catch (error) {
     if (error instanceof ReportRejectionLimitError) {
       throw error;
@@ -470,7 +467,7 @@ async function submitConversation(conversation: Conversation, harness: Harness, 
   }
 }
 
-async function readAnswer(
+async function readReport(
   conversation: Conversation,
   harness: Harness,
   record: SubmissionRecord,
@@ -487,32 +484,7 @@ async function readAnswer(
     throw new ConversationError(state?.lastError ?? "The model finished without submitting a validated review report.");
   }
 
-  const answer = await conversation.commit(
-    (tx) => tx.entry(AssistantEntry, record.answer),
-    context,
-  );
-
-  const response = answer?.model?.[0];
-
-  if (response?.role !== "assistant") {
-    throw new ConversationError("The saved answer is missing or invalid.");
-  }
-
-  if (response.stopReason !== "stop") {
-    throw new ConversationError("The model did not return a complete final answer.");
-  }
-
-  const text = response.content
-    .filter((block) => block.type === "text")
-    .map((block) => block.text)
-    .join("\n")
-    .trim();
-
-  if (!text) {
-    throw new ConversationError("The model completed without a text answer.");
-  }
-
-  return text;
+  return state.report;
 }
 
 async function waitForAnalysisResult(conversation: Conversation, harness: Harness, submission: Submission, context: Context) {

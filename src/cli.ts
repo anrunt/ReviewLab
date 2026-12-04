@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { getMergeBaseSha, getPullRequest, getPullRequestFiles, MAX_FILES, ReviewInputLimitError } from './github.js';
 import { getAuthStatus, login, logout } from './auth.js';
 import { ReviewConversation } from './conversation.js';
+import type { ReviewReport } from './review-report.js';
 import { ReviewDoc, type ReviewInput } from './review-state.js';
 import { downloadSnapshot } from './snapshot.js';
 
@@ -137,6 +138,8 @@ if (positionals[0] === "resume") {
     const review = await ReviewConversation.open(reviewId as ConversationId);
 
     try {
+      let report: ReviewReport;
+
       if (review.state.stage === "analyzing") {
         let submission = await review.findAnalysisSubmission();
 
@@ -151,21 +154,15 @@ if (positionals[0] === "resume") {
         }
 
         if (submission?.status === "done") {
-          const text = await review.readSavedAnswer(submission);
-
-          console.log(text);
+          report = await review.readSavedReport(submission);
         } else if (submission?.status === "unanswered") {
           if (submission.reason !== "model_error") {
             throw new Error("The saved analysis ended without an answer and cannot be retried.");
           }
 
-          const result = await review.retryAnalysis(submission);
-
-          console.log(result.text);
+          report = await review.retryAnalysis(submission);
         } else {
-          const result = await review.startAnalysis();
-
-          console.log(result.text);
+          report = await review.startAnalysis();
         }
       } else {
         if (review.state.stage === "preparing_snapshot") {
@@ -178,10 +175,10 @@ if (positionals[0] === "resume") {
           await prepareReviewSnapshot(review, githubToken);
         }
 
-        const result = await review.startAnalysis();
-
-        console.log(result.text);
+        report = await review.startAnalysis();
       }
+
+      await writeReviewReport(report);
     } finally {
       await review.close();
     }
@@ -418,13 +415,13 @@ let review: ReviewConversation | undefined;
 try {
   review = await ReviewConversation.create(reviewInput);
 
-  console.log(`Review ID: ${review.conversation.id}`);
+  console.error(`Review ID: ${review.conversation.id}`);
 
   await prepareReviewSnapshot(review, githubToken);
 
-  const result = await review.startAnalysis();
+  const report = await review.startAnalysis();
 
-  console.log(result.text);
+  await writeReviewReport(report);
 } catch (error) {
   const message = error instanceof Error
     ? error.message
@@ -445,6 +442,20 @@ try {
       process.exitCode = 1;
     }
   }
+}
+
+function writeReviewReport(report: ReviewReport) {
+  return new Promise<void>((resolve, reject) => {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`, (error) => {
+      if (error) {
+        reject(error);
+
+        return;
+      }
+
+      resolve();
+    });
+  });
 }
 
 async function prepareReviewSnapshot(review: ReviewConversation, githubToken: string) {
