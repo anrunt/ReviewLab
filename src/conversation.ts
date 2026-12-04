@@ -150,7 +150,7 @@ export class ReviewConversation {
 
     await this.prepareAnalysisRuntime(analysisContext);
 
-    return submitConversation(this.conversation, this.resources.harness, JSON.stringify(this.state.input.files));
+    return submitConversation(this.conversation, this.resources.harness, this.state.input);
   }
 
   async retryAnalysis(previous: SubmissionRecord) {
@@ -162,7 +162,7 @@ export class ReviewConversation {
 
     await this.prepareAnalysisRuntime(context);
 
-    return submitConversation(this.conversation, this.resources.harness, JSON.stringify(this.state.input.files), previous.requestId);
+    return submitConversation(this.conversation, this.resources.harness, this.state.input, previous.requestId);
   }
 
   async waitForAnalysisSubmission(record: SubmissionRecord) {
@@ -377,10 +377,14 @@ async function readReviewState(conversation: Conversation, harness: Harness, con
   return { ...state, input };
 }
 
-async function submitConversation(conversation: Conversation, harness: Harness, content: string, previousRequestId?: string) {
-  if (!content.trim()) {
-    throw new ConversationError("Conversation input must not be empty.");
-  }
+async function submitConversation(conversation: Conversation, harness: Harness, input: ReviewInput, previousRequestId?: string) {
+  const content = JSON.stringify({
+    pullRequest: {
+      title: input.pullRequest.title,
+      description: input.pullRequest.body,
+    },
+    files: input.files,
+  });
 
   const controller = new AbortController();
   let timedOut = false;

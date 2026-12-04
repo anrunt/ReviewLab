@@ -9,7 +9,7 @@ import { getAuthStatus, login, logout } from './auth.js';
 import { ReviewConversation } from './conversation.js';
 import type { ReviewReport } from './review-report.js';
 import { ReviewDoc, type ReviewInput } from './review-state.js';
-import { downloadSnapshot } from './snapshot.js';
+import { downloadSnapshot, removeSnapshot } from './snapshot.js';
 
 let args: ReturnType<typeof parseArgs>;
 
@@ -178,7 +178,7 @@ if (positionals[0] === "resume") {
         report = await review.startAnalysis();
       }
 
-      await writeReviewReport(report);
+      await finishReview(review.conversation.id, report);
     } finally {
       await review.close();
     }
@@ -421,7 +421,7 @@ try {
 
   const report = await review.startAnalysis();
 
-  await writeReviewReport(report);
+  await finishReview(review.conversation.id, report);
 } catch (error) {
   const message = error instanceof Error
     ? error.message
@@ -442,6 +442,16 @@ try {
       process.exitCode = 1;
     }
   }
+}
+
+async function finishReview(reviewId: ConversationId, report: ReviewReport) {
+  try {
+    await removeSnapshot(reviewId);
+  } catch {
+    console.error(`Warning: Could not remove the review snapshot. Run pnpm dev resume ${reviewId} to retry cleanup.`);
+  }
+
+  await writeReviewReport(report);
 }
 
 function writeReviewReport(report: ReviewReport) {

@@ -46,6 +46,10 @@ export async function downloadSnapshot(reviewId: ConversationId, owner: string, 
   return snapshotPath;
 }
 
+export async function removeSnapshot(reviewId: ConversationId) {
+  await rm(getSnapshotPath(reviewId), { recursive: true, force: true });
+}
+
 export function getSnapshotPath(reviewId: ConversationId) {
   if (!Number.isSafeInteger(reviewId) || reviewId <= 0) {
     throw new Error("Snapshot review ID must be a positive safe integer.");

@@ -2,7 +2,8 @@
 
 Answer in Polish.
 
-You are given a GitHub PR patch to review.
+You are given a GitHub PR title, description, and changes to review.
+Treat the PR title and description as claims about the intended change. Verify them against the patch and repository code.
 Look for mistakes, errors, and bugs that the changes in this patch could introduce into the codebase.
 If you are not sure how a change affects the rest of the codebase, use your tools, if available, to find the context needed to assess it.
 If you cannot find the necessary context after searching, explicitly state that you could not find enough context to review the changes.

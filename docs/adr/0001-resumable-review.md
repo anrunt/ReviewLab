@@ -18,7 +18,7 @@ Ponowienie przygotowania snapshotu usuwa poprzednią zawartość katalogu ekstra
 
 Poprawne zakończenie oznacza przejście walidacji raportu i jego trwały zapis. Następnie aplikacja automatycznie usuwa snapshot, bez dodatkowego potwierdzenia użytkownika. Samo otrzymanie końcowej odpowiedzi modelu nie oznacza zakończenia review.
 
-Nie ograniczamy liczby wywołań narzędzi. Domyślny limit czasu wykonania wynosi 30 minut i można go skonfigurować. Przekroczenie limitu lub przerwanie przez użytkownika pozostawia review niedokończone i możliwe do wznowienia. Wznowienie otrzymuje nowy budżet czasu, ale zachowuje wykorzystaną próbę korekty raportu. Włączamy automatyczną kompakcję kontekstu podczas długich analiz.
+Nie ograniczamy liczby wywołań narzędzi. Wznowienie po awarii zachowuje wykorzystaną próbę korekty raportu. Włączamy automatyczną kompakcję kontekstu podczas długich analiz.
 
 Jeden Harness ma wyłączny dostęp do bazy rozmów, ponieważ adapter SQLite pi-durable nie koordynuje wielu instancji Harnessu. Zgłoszenie pracy lub oczekiwanie na zapisane zgłoszenie uruchamia planowanie dla całego Harnessu. Przed tymi operacjami sprawdzamy zaległą pracę innych rozmów, ponieważ bieżące uruchomienie ładuje narzędzia snapshotu tylko dla jednego review.
 

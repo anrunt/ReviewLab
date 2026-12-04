@@ -19,7 +19,7 @@ Reviewer prezentuje propozycje; nie zmienia kodu ocenianego repozytorium.
 
 ## Wejście i dostęp do kodu
 
-Na początku model otrzymuje tytuł i opis PR-a, identyfikację ocenianych wersji, listę zmienionych plików i dostępne patche. Komentarze, wcześniejsze review i powiązane issues są poza zakresem pierwszej wersji.
+Na początku model otrzymuje tytuł i opis PR-a, listę zmienionych plików i dostępne patche. Aplikacja zapisuje identyfikatory ocenianych wersji, aby wznowienie korzystało z tych samych commitów. Komentarze, wcześniejsze review i powiązane issues są poza zakresem pierwszej wersji.
 
 Aplikacja pobiera pełny snapshot repozytorium z ustalonego `head.sha`. Snapshot już zawiera zmiany PR-a; aplikacja nie nakłada na niego patcha. Każde review ma własny katalog snapshotu w danych aplikacji, zawsze poza systemowym `/tmp`. Pobranie całego repozytorium nie oznacza wysłania wszystkich jego plików do kontekstu modelu.
 
@@ -38,7 +38,7 @@ Nieudane przygotowanie podstawowego snapshotu przerywa review przed analizą. Br
 
 ## System prompt i język
 
-Domyślny system prompt jest po angielsku i zawiera jawne polecenie generowania raportu po polsku. Użytkownik może wskazać własny plik z pełną treścią promptu, między innymi zmieniając język odpowiedzi. Przy braku własnego pliku używany jest prompt domyślny.
+System prompt w pliku `SYSTEM-PROMPT.md` jest po angielsku i zawiera polecenie generowania raportu po polsku.
 
 Treść promptu użytego przy rozpoczęciu review jest zapisywana, aby wznowienie nie zależało od późniejszej edycji pliku. Uprawnienia narzędzi i walidacja struktury raportu są egzekwowane przez aplikację niezależnie od treści promptu.
 
@@ -64,7 +64,7 @@ Walidacja obejmuje strukturę raportu, ograniczenia małej poprawki oraz możliw
 
 Niepoprawna odpowiedź otrzymuje jedną próbę korekty w tej samej rozmowie, z konkretnymi błędami walidacji i zachowaniem dotychczasowego kontekstu. Model zwraca cały poprawiony raport. Kolejna niepoprawna odpowiedź kończy się błędem. Licznik tej próby jest trwały; wznowienie go nie zeruje. Korekta raportu jest odrębna od ponawiania błędów sieciowych i wznawiania procesu po awarii.
 
-Nie ma limitu liczby wywołań narzędzi. Domyślny limit czasu wynosi 30 minut i jest konfigurowalny. Przekroczenie limitu lub `Ctrl+C` pozostawia review niedokończone i możliwe do wznowienia. Wznowienie dostaje nowy budżet czasu.
+Nie ma limitu liczby wywołań narzędzi.
 
 Automatyczna kompakcja pi-durable pozwala kontynuować długą analizę: starszy kontekst jest zastępowany streszczeniem, a pełna historia pozostaje zapisana. Streszczenie może utracić szczegóły; narzędzia nadal pozwalają ponownie sprawdzić kod. Na początek wykorzystujemy wbudowany mechanizm biblioteki.
 
@@ -74,7 +74,7 @@ Automatyczna kompakcja pi-durable pozwala kontynuować długą analizę: starszy
 2. **Snapshot i odczyt historyczny.** Rozszerzyć pobieranie danych GitHuba o wersję odniesienia, pobranie snapshotu oraz pojedynczych wcześniejszych plików. Obsłużyć katalog review i przerwane przygotowanie snapshotu.
 3. **Narzędzia, prompt i analiza.** Podłączyć narzędzia do pi-durable, przygotować domyślny prompt i przekazywanie kontekstu PR-a, powiązać rozmowę z review.
 4. **Raport i zakończenie.** Dodać walidację, jednorazową korektę, zapis wyniku, prezentację i sprzątanie po poprawnym zakończeniu.
-5. **Pełna obsługa CLI i recovery.** Spiąć nowe review, własny prompt, jawne wznowienie, przerwanie oraz limit czasu. Sprawdzić zachowanie przy awarii każdego etapu, również po zapisie raportu, lecz przed sprzątnięciem plików.
+5. **Pełna obsługa CLI i recovery.** Spiąć nowe review i jawne wznowienie po awarii. Sprawdzić zachowanie przy awarii każdego etapu, również po zapisie raportu, lecz przed sprzątnięciem plików.
 
 To kolejność prac, nie zgoda na rozpoczęcie implementacji. Przed kodowaniem należy wskazać dokładne pliki i cel zmian. Testy i commity wymagają osobnego wyraźnego polecenia użytkownika.
 

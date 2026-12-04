@@ -1,6 +1,9 @@
 import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createReadStream } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
+import { createInterface } from "node:readline";
 import { Type } from "@earendil-works/pi-ai";
 import { defineTool } from "@earendil-works/pi-durable";
 import { rgPath } from "@vscode/ripgrep";
@@ -30,15 +33,24 @@ export class SnapshotFilePathError extends Error {}
 export function createSnapshotReadTool(snapshotPath: string) {
   return defineTool({
     name: "read_repo_snapshot_file",
-    description: "Read the complete UTF-8 contents of a file from the repository snapshot at the reviewed PR head commit. Use this to inspect code and gather context for the review.",
+    description: "Read a UTF-8 file from the repository snapshot at the reviewed PR head commit. Pass only filePath for the complete file, or provide range to read selected lines with their original line numbers.",
     parameters: Type.Object({
       filePath: Type.String({
         minLength: 1,
         description: "File path relative to the repository snapshot root.",
       }),
+      range: Type.Optional(Type.Object({
+        startLine: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+        endLine: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+      }, {
+        additionalProperties: false,
+        description: "Inclusive line range, numbered from 1. For example, startLine 120 and endLine 140 returns lines 120 through 140.",
+      })),
     }),
-    execute: async ({ filePath }) => {
-      const content = await readSnapshotFile(snapshotPath, filePath);
+    execute: async ({ filePath, range }, _api, context) => {
+      const content = range
+        ? await readSnapshotRange(snapshotPath, filePath, range, context.abortSignal)
+        : await readSnapshotFile(snapshotPath, filePath);
 
       return {
         output: [{ type: "text", text: content }],
@@ -298,4 +310,54 @@ export async function validateSnapshotFilePath(snapshotPath: string, filePath: s
   }
 
   return realFilePath;
+}
+
+async function readSnapshotRange(
+  snapshotPath: string,
+  filePath: string,
+  { startLine, endLine }: { startLine: number; endLine: number },
+  signal: AbortSignal | undefined,
+) {
+  if (startLine > endLine) {
+    throw new Error("startLine must be less than or equal to endLine.");
+  }
+
+  const validatedFilePath = await validateSnapshotFilePath(snapshotPath, filePath);
+  signal?.throwIfAborted();
+
+  const input = createReadStream(validatedFilePath, { encoding: "utf8", signal });
+  const reader = createInterface({ input, crlfDelay: Infinity });
+  const lines: string[] = [];
+  let lineNumber = 0;
+
+  reader.on("line", (line) => {
+    if (lineNumber === endLine) {
+      return;
+    }
+
+    lineNumber += 1;
+
+    if (lineNumber >= startLine) {
+      lines.push(`${lineNumber} | ${line}`);
+    }
+
+    if (lineNumber === endLine) {
+      reader.close();
+    }
+  });
+
+  try {
+    await once(reader, "close");
+  } finally {
+    reader.close();
+    input.destroy();
+  }
+
+  signal?.throwIfAborted();
+
+  if (lineNumber < endLine) {
+    throw new Error(`Line ${endLine} is outside the file, which has ${lineNumber} lines.`);
+  }
+
+  return lines.join("\n");
 }
