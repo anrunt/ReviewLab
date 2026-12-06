@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface, type Interface } from "node:readline/promises";
 import { Writable } from "node:stream";
-import { isRetryableAssistantError, lazyStream, type AuthInteraction } from "@earendil-works/pi-ai";
+import type { AuthInteraction } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { CredentialSynchronizationError, ModelRuntime } from "@earendil-works/pi-coding-agent";
 
@@ -285,40 +285,6 @@ export async function getConversationModelRuntime() {
   } catch {
     throw new Error("Failed to resolve or refresh OpenAI OAuth credentials. Sign in again with pnpm dev auth login. No API-key fallback was used.");
   }
-
-  const streamSimple = runtime.streamSimple.bind(runtime);
-
-  runtime.streamSimple = (model, context, options) => lazyStream(model, async () => {
-    return (async function* () {
-      try {
-        for await (const event of streamSimple(model, context, options)) {
-          if (event.type !== "error") {
-            yield event;
-            continue;
-          }
-
-          yield {
-            ...event,
-            error: {
-              role: "assistant" as const,
-              content: [],
-              api: model.api,
-              provider: model.provider,
-              model: model.id,
-              usage: event.error.usage,
-              stopReason: event.error.stopReason,
-              timestamp: event.error.timestamp,
-              errorMessage: isRetryableAssistantError(event.error)
-                ? "Service temporarily unavailable. Provider details omitted."
-                : "Model or authentication request failed. Provider details omitted.",
-            },
-          };
-        }
-      } catch {
-        throw new Error("Model stream failed. Provider details omitted.");
-      }
-    })();
-  });
 
   return runtime;
 }
