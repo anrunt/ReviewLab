@@ -36,6 +36,13 @@ class ConversationError extends Error {}
 
 class ReportRejectionLimitError extends ConversationError {}
 
+export async function openReviewHarness() {
+  const models = await getReviewModels();
+  const resources = await openConversationHarness(models);
+
+  return { ...resources, models };
+}
+
 export class ReviewConversation {
   private constructor(
     readonly conversation: Conversation,
@@ -44,10 +51,8 @@ export class ReviewConversation {
     private readonly modelAccess: { current?: Models },
   ) {}
 
-  static async create(input: ReviewInput) {
-    const models = await getReviewModels();
-    const resources = await openConversationHarness(models);
-    const { harness, context } = resources;
+  static async create(input: ReviewInput, resources: Awaited<ReturnType<typeof openReviewHarness>>) {
+    const { harness, context, models } = resources;
 
     try {
       await ensureNoPendingWork(harness, context);
@@ -66,8 +71,6 @@ export class ReviewConversation {
 
       return new ReviewConversation(conversation, state, resources, { current: models });
     } catch (error) {
-      await resources.close();
-
       if (error instanceof ConversationError) {
         throw error;
       }
@@ -145,12 +148,13 @@ export class ReviewConversation {
     }
   }
 
-  async startAnalysis() {
-    const analysisContext = withAbortSignal(AbortSignal.timeout(CONVERSATION_TIMEOUT_MS), BACKGROUND_CONTEXT);
+  async startAnalysis(signal?: AbortSignal) {
+    const timeout = AbortSignal.timeout(CONVERSATION_TIMEOUT_MS);
+    const analysisContext = withAbortSignal(signal ? AbortSignal.any([signal, timeout]) : timeout, BACKGROUND_CONTEXT);
 
     await this.prepareAnalysisRuntime(analysisContext);
 
-    return submitConversation(this.conversation, this.resources.harness, this.state.input);
+    return submitConversation(this.conversation, this.resources.harness, this.state.input, undefined, signal);
   }
 
   async retryAnalysis(previous: SubmissionRecord) {
@@ -377,7 +381,7 @@ async function readReviewState(conversation: Conversation, harness: Harness, con
   return { ...state, input };
 }
 
-async function submitConversation(conversation: Conversation, harness: Harness, input: ReviewInput, previousRequestId?: string) {
+async function submitConversation(conversation: Conversation, harness: Harness, input: ReviewInput, previousRequestId?: string, signal?: AbortSignal) {
   const content = JSON.stringify({
     pullRequest: {
       title: input.pullRequest.title,
@@ -396,9 +400,10 @@ async function submitConversation(conversation: Conversation, harness: Harness, 
   }, CONVERSATION_TIMEOUT_MS);
 
   const cancel = () => controller.abort();
+  const abortSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
   process.on("SIGINT", cancel);
   process.on("SIGTERM", cancel);
-  const context = withAbortSignal(controller.signal, BACKGROUND_CONTEXT);
+  const context = withAbortSignal(abortSignal, BACKGROUND_CONTEXT);
 
   try {
     const requestId = await conversation.commit(async (tx) => {
@@ -455,7 +460,7 @@ async function submitConversation(conversation: Conversation, harness: Harness, 
       }
     }
 
-    if (controller.signal.aborted) {
+    if (abortSignal.aborted) {
       throw new ConversationError(timedOut ? "Conversation exceeded its 150-second time limit." : "Conversation cancelled.");
     }
 
