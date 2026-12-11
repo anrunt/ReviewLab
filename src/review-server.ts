@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { getDataDir } from "./auth.js";
 import { reviewReportSchema } from "./review-report.js";
+import { runReview, type ReviewEvent } from "./review.js";
 
 const STARTUP_TIMEOUT_MS = 5_000;
 
@@ -18,12 +19,6 @@ const responseSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("report"), report: reviewReportSchema }),
   z.strictObject({ type: z.literal("exit"), code: z.literal([0, 1]) }),
 ]);
-
-type ReviewResponse = z.infer<typeof responseSchema>;
-
-export type ReviewEvent = Exclude<ReviewResponse, { type: "exit" }>;
-
-type SendReviewEvent = (event: ReviewEvent) => void;
 
 export async function requestReview(url: string, cliEntry: string, receive: (event: ReviewEvent) => Promise<void>) {
   const address = await getServerAddress();
@@ -64,7 +59,7 @@ export async function requestReview(url: string, cliEntry: string, receive: (eve
   }
 }
 
-export async function serveReview(run: (url: string, send: SendReviewEvent, signal: AbortSignal) => Promise<0 | 1>) {
+export async function serveReview() {
   const address = await getServerAddress();
   const server = createServer();
 
@@ -88,7 +83,7 @@ export async function serveReview(run: (url: string, send: SendReviewEvent, sign
       server.listen(address);
     });
 
-    await handleRequest(socket, run);
+    await handleRequest(socket);
   } finally {
     if (server.listening) {
       server.close();
@@ -96,7 +91,7 @@ export async function serveReview(run: (url: string, send: SendReviewEvent, sign
   }
 }
 
-async function handleRequest(socket: Socket, run: (url: string, send: SendReviewEvent, signal: AbortSignal) => Promise<0 | 1>) {
+async function handleRequest(socket: Socket) {
   const controller = new AbortController();
   const lines = createInterface({ input: socket, crlfDelay: Infinity });
   const send = (event: ReviewEvent) => sendEvent(socket, event);
@@ -122,8 +117,8 @@ async function handleRequest(socket: Socket, run: (url: string, send: SendReview
     socket.setTimeout(0);
 
     if (line !== undefined) {
-      const request = decodeRequest(line);
-      code = await run(request.url, send, controller.signal);
+      const { url } = decodeRequest(line);
+      code = await runReview(url, send, controller.signal);
     }
   } catch (error) {
     send({ type: "stderr", message: error instanceof Error ? `Error: ${error.message}` : "Error: The review server failed." });
