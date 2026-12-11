@@ -1,14 +1,15 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, stat } from "node:fs/promises";
-import { createConnection, createServer, type Socket } from "node:net";
+import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { getDataDir } from "./auth.js";
-import { reviewReportSchema } from "./review-report.js";
-import { runReview, type ReviewEvent } from "./review.js";
+import { openReviewHarness } from "./conversation.js";
+import { reviewReportSchema, type ReviewReport } from "./review-report.js";
+import { prepareReviewInput, runReview } from "./review.js";
 
 const STARTUP_TIMEOUT_MS = 5_000;
 
@@ -19,6 +20,8 @@ const responseSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("report"), report: reviewReportSchema }),
   z.strictObject({ type: z.literal("exit"), code: z.literal([0, 1]) }),
 ]);
+
+type ReviewEvent = Exclude<z.infer<typeof responseSchema>, { type: "exit" }>;
 
 export async function requestReview(url: string, cliEntry: string, receive: (event: ReviewEvent) => Promise<void>) {
   const address = await getServerAddress();
@@ -64,26 +67,76 @@ export async function serveReview() {
   const server = createServer();
 
   try {
-    const socket = await new Promise<Socket>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error("No client connected to the review server.")), STARTUP_TIMEOUT_MS);
+    const socket = await acceptReviewConnection(server, address);
+    const controller = new AbortController();
+    const lines = createInterface({ input: socket, crlfDelay: Infinity });
 
-      server.once("error", (error) => {
-        clearTimeout(timeout);
-        reject(error);
-      });
-      server.once("connection", (connection) => {
-        clearTimeout(timeout);
-        server.on("connection", (other) => {
-          other.on("error", () => other.destroy());
-          sendEvent(other, { type: "stderr", message: "Error: The review server is already handling a request." });
-          other.end(`${JSON.stringify({ type: "exit", code: 1 })}\n`);
-        });
-        resolve(connection);
-      });
-      server.listen(address);
+    const writeDiagnostic = (message: string) => sendEvent(socket, { type: "stderr", message });
+
+    socket.on("error", () => socket.destroy());
+    socket.once("close", () => lines.close());
+    lines.on("error", () => lines.close());
+    lines.on("line", (line) => {
+      if (line === "cancel") {
+        controller.abort();
+      }
     });
+    socket.setTimeout(STARTUP_TIMEOUT_MS, () => socket.destroy());
 
-    await handleRequest(socket);
+    let resources: Awaited<ReturnType<typeof openReviewHarness>> | undefined;
+    let report: ReviewReport | undefined;
+    let code: 0 | 1 = 1;
+
+    try {
+      const line = await new Promise<string | undefined>((resolve) => {
+        lines.once("line", resolve);
+        lines.once("close", () => resolve(undefined));
+      });
+
+      socket.setTimeout(0);
+
+      if (line === undefined) {
+        return;
+      }
+
+      const { url } = decodeRequest(line);
+      const prepared = await prepareReviewInput(url, writeDiagnostic);
+
+      if (!prepared) {
+        return;
+      }
+
+      if (controller.signal.aborted) {
+        throw new Error("Conversation cancelled.");
+      }
+
+      resources = await openReviewHarness();
+      report = await runReview(prepared, resources, writeDiagnostic, controller.signal);
+      code = 0;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Failed to run review conversation.";
+      writeDiagnostic(`Error: ${message}`);
+    } finally {
+      if (resources) {
+        try {
+          await resources.close();
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Failed to close the prepared conversation.";
+          writeDiagnostic(`Error: ${message}`);
+          code = 1;
+        }
+      }
+
+      if (report) {
+        sendEvent(socket, { type: "report", report });
+      }
+
+      lines.close();
+
+      if (!socket.destroyed) {
+        socket.end(`${JSON.stringify({ type: "exit", code })}\n`);
+      }
+    }
   } finally {
     if (server.listening) {
       server.close();
@@ -91,44 +144,25 @@ export async function serveReview() {
   }
 }
 
-async function handleRequest(socket: Socket) {
-  const controller = new AbortController();
-  const lines = createInterface({ input: socket, crlfDelay: Infinity });
-  const send = (event: ReviewEvent) => sendEvent(socket, event);
+function acceptReviewConnection(server: Server, address: string) {
+  return new Promise<Socket>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("No client connected to the review server.")), STARTUP_TIMEOUT_MS);
 
-  socket.on("error", () => socket.destroy());
-  socket.once("close", () => lines.close());
-  lines.on("error", () => lines.close());
-  lines.on("line", (line) => {
-    if (line === "cancel") {
-      controller.abort();
-    }
-  });
-  socket.setTimeout(STARTUP_TIMEOUT_MS, () => socket.destroy());
-
-  let code: 0 | 1 = 1;
-
-  try {
-    const line = await new Promise<string | undefined>((resolve) => {
-      lines.once("line", resolve);
-      lines.once("close", () => resolve(undefined));
+    server.once("error", (error) => {
+      clearTimeout(timeout);
+      reject(error);
     });
-
-    socket.setTimeout(0);
-
-    if (line !== undefined) {
-      const { url } = decodeRequest(line);
-      code = await runReview(url, send, controller.signal);
-    }
-  } catch (error) {
-    send({ type: "stderr", message: error instanceof Error ? `Error: ${error.message}` : "Error: The review server failed." });
-  } finally {
-    lines.close();
-
-    if (!socket.destroyed) {
-      socket.end(`${JSON.stringify({ type: "exit", code })}\n`);
-    }
-  }
+    server.once("connection", (connection) => {
+      clearTimeout(timeout);
+      server.on("connection", (other) => {
+        other.on("error", () => other.destroy());
+        sendEvent(other, { type: "stderr", message: "Error: The review server is already handling a request." });
+        other.end(`${JSON.stringify({ type: "exit", code: 1 })}\n`);
+      });
+      resolve(connection);
+    });
+    server.listen(address);
+  });
 }
 
 async function getServerAddress() {

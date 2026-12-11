@@ -3,27 +3,49 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { ConversationId } from '@earendil-works/pi-durable';
 import { RequestError } from 'octokit';
 import { z } from 'zod';
-import { openReviewHarness, ReviewConversation } from './conversation.js';
+import { type openReviewHarness, ReviewConversation } from './conversation.js';
 import { getMergeBaseSha, getPullRequest, getPullRequestFiles, MAX_FILES, ReviewInputLimitError } from './github.js';
 import type { ReviewReport } from './review-report.js';
 import { ReviewDoc, type ReviewInput } from './review-state.js';
 import { downloadSnapshot, removeSnapshot } from './snapshot.js';
 
-export type ReviewEvent =
-  | { type: "stderr"; message: string }
-  | { type: "report"; report: ReviewReport };
+type PreparedReview = {
+  input: ReviewInput;
+  githubToken: string;
+};
 
-export async function runReview(url: string, send: (event: ReviewEvent) => void, signal: AbortSignal): Promise<0 | 1> {
-  const writeDiagnostic = (message: string) => {
-    send({ type: "stderr", message });
-  };
+export async function runReview(
+  prepared: PreparedReview,
+  resources: Awaited<ReturnType<typeof openReviewHarness>>,
+  writeDiagnostic: (message: string) => void,
+  signal: AbortSignal,
+): Promise<ReviewReport> {
+  if (signal.aborted) {
+    throw new Error("Conversation cancelled.");
+  }
 
+  const review = await ReviewConversation.create(prepared.input, resources);
+  writeDiagnostic(`Review ID: ${review.conversation.id}`);
+
+  await prepareReviewSnapshot(review, prepared.githubToken);
+
+  if (signal.aborted) {
+    throw new Error("Conversation cancelled.");
+  }
+
+  const report = await review.startAnalysis(signal);
+  await cleanReviewSnapshot(review.conversation.id, writeDiagnostic);
+
+  return report;
+}
+
+export async function prepareReviewInput(url: string, writeDiagnostic: (message: string) => void): Promise<PreparedReview | undefined> {
   const urlResult = z.url({ error: "Invalid URL." }).safeParse(url);
 
   if (!urlResult.success) {
     writeDiagnostic(urlResult.error.issues[0]?.message ?? "Invalid URL.");
 
-    return 1;
+    return;
   }
 
   const prUrl = new URL(urlResult.data);
@@ -31,13 +53,13 @@ export async function runReview(url: string, send: (event: ReviewEvent) => void,
   if (prUrl.protocol !== "https:") {
     writeDiagnostic("URL must use HTTPS.");
 
-    return 1;
+    return;
   }
 
   if (prUrl.host !== "github.com") {
     writeDiagnostic("URL must point to github.com without a non-standard port.");
 
-    return 1;
+    return;
   }
 
   const pathError = "Expected a pull request URL in the format https://github.com/owner/repo/pull/number.";
@@ -70,7 +92,7 @@ export async function runReview(url: string, send: (event: ReviewEvent) => void,
   } catch {
     writeDiagnostic(pathError);
 
-    return 1;
+    return;
   }
 
   const pathResult = prPathSchema.safeParse(pathSegments);
@@ -78,7 +100,7 @@ export async function runReview(url: string, send: (event: ReviewEvent) => void,
   if (!pathResult.success) {
     writeDiagnostic(pathResult.error.issues[0]?.message ?? pathError);
 
-    return 1;
+    return;
   }
 
   const [, owner, repo, , prNumber] = pathResult.data;
@@ -88,7 +110,7 @@ export async function runReview(url: string, send: (event: ReviewEvent) => void,
   if (!githubToken || githubToken.trim().length === 0) {
     writeDiagnostic("Missing GITHUB_TOKEN.");
 
-    return 1;
+    return;
   }
 
   let pullRequest: Awaited<ReturnType<typeof getPullRequest>>;
@@ -108,7 +130,7 @@ export async function runReview(url: string, send: (event: ReviewEvent) => void,
     if (pullRequest.changed_files > MAX_FILES) {
       writeDiagnostic(`Pull request exceeds the file limit: ${pullRequest.changed_files} files, maximum ${MAX_FILES}. Review aborted.`);
 
-      return 1;
+      return;
     }
 
     files = await getPullRequestFiles({
@@ -160,7 +182,7 @@ export async function runReview(url: string, send: (event: ReviewEvent) => void,
       writeDiagnostic("Failed to fetch pull request data.");
     }
 
-    return 1;
+    return;
   }
 
   if (
@@ -169,7 +191,7 @@ export async function runReview(url: string, send: (event: ReviewEvent) => void,
   ) {
     writeDiagnostic("Pull request changed while fetching data. Run review again.");
 
-    return 1;
+    return;
   }
 
   if (files.length !== pullRequestAfter.changed_files) {
@@ -179,7 +201,7 @@ export async function runReview(url: string, send: (event: ReviewEvent) => void,
       writeDiagnostic("GitHub's pull request files endpoint returns at most 3000 files, even with pagination.");
     }
 
-    return 1;
+    return;
   }
 
   const filesWithoutPatch = files.filter((file) => !file.patch?.trim());
@@ -189,7 +211,7 @@ export async function runReview(url: string, send: (event: ReviewEvent) => void,
   if (filesWithPatchCount === 0) {
     writeDiagnostic("No text patches are available for review. Review aborted.");
 
-    return 1;
+    return;
   }
 
   if (filesWithoutPatch.length > 0) {
@@ -207,7 +229,7 @@ export async function runReview(url: string, send: (event: ReviewEvent) => void,
   } catch {
     writeDiagnostic("Failed to read SYSTEM-PROMPT.md. Check that the file exists and is readable.");
 
-    return 1;
+    return;
   }
 
   let mergeBaseSha: string;
@@ -223,7 +245,7 @@ export async function runReview(url: string, send: (event: ReviewEvent) => void,
   } catch {
     writeDiagnostic("Failed to determine the merge base for the pull request. Check GitHub access and try again.");
 
-    return 1;
+    return;
   }
 
   const reviewInput: ReviewInput = {
@@ -235,53 +257,7 @@ export async function runReview(url: string, send: (event: ReviewEvent) => void,
     systemPrompt,
   };
 
-  let resources: Awaited<ReturnType<typeof openReviewHarness>> | undefined;
-  let report: ReviewReport | undefined;
-  let code: 0 | 1 = 0;
-
-  try {
-    if (signal.aborted) {
-      throw new Error("Conversation cancelled.");
-    }
-
-    resources = await openReviewHarness();
-
-    if (signal.aborted) {
-      throw new Error("Conversation cancelled.");
-    }
-
-    const review = await ReviewConversation.create(reviewInput, resources);
-    writeDiagnostic(`Review ID: ${review.conversation.id}`);
-
-    await prepareReviewSnapshot(review, githubToken);
-
-    if (signal.aborted) {
-      throw new Error("Conversation cancelled.");
-    }
-
-    report = await review.startAnalysis(signal);
-    await cleanReviewSnapshot(review.conversation.id, writeDiagnostic);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Failed to run review conversation.";
-    writeDiagnostic(`Error: ${message}`);
-    code = 1;
-  } finally {
-    if (resources) {
-      try {
-        await resources.close();
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Failed to close the prepared conversation.";
-        writeDiagnostic(`Error: ${message}`);
-        code = 1;
-      }
-    }
-  }
-
-  if (report) {
-    send({ type: "report", report });
-  }
-
-  return code;
+  return { input: reviewInput, githubToken };
 }
 
 export async function prepareReviewSnapshot(review: ReviewConversation, githubToken: string) {
