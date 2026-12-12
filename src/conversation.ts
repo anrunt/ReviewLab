@@ -1,16 +1,18 @@
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, open, rmdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { chmod, mkdir, open, realpath, stat } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { isChordError } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT, withAbortSignal, withCancel, type Context } from "@earendil-works/chord/context";
+import { processLock } from "@earendil-works/chord/node";
 import { createModels, type Models } from "@earendil-works/pi-ai/models";
 import {
   createRegistry,
   defineExtension,
   Harness,
+  ROOT_CONVERSATION_ID,
   ToolResultEntry,
   type Conversation,
-  type ConversationId,
   type EntryId,
   type HarnessOptions,
   type Registry,
@@ -19,12 +21,12 @@ import {
   type SubmissionRecord,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { getConversationModelRuntime, getDataDir } from "./auth.js";
+import { getConversationModelRuntime } from "./auth.js";
 import { createReviewHooks } from "./review-hooks.js";
-import { isReportRejectionCode, submitReviewReportTool } from "./review-report-tool.js";
+import { getReviewPaths, reviewIdSchema, type ReviewId } from "./review-paths.js";
+import { createSubmitReviewReportTool, isReportRejectionCode } from "./review-report-tool.js";
 import { ReviewDoc, type ReviewInput, type ReviewState } from "./review-state.js";
 import { createMergeBaseReadTool, createSnapshotListTool, createSnapshotReadTool, createSnapshotSearchTool } from "./snapshot-tools.js";
-import { getSnapshotPath } from "./snapshot.js";
 
 const MODEL = { provider: "openai", modelId: "gpt-6.1-sol" };
 
@@ -38,6 +40,7 @@ class ReportRejectionLimitError extends ConversationError {}
 
 export class ReviewConversation {
   private constructor(
+    readonly id: ReviewId,
     readonly conversation: Conversation,
     readonly state: Readonly<ReviewState> & { readonly input: ReviewInput },
     private readonly resources: Awaited<ReturnType<typeof openConversationHarness>>,
@@ -46,25 +49,23 @@ export class ReviewConversation {
 
   static async create(input: ReviewInput) {
     const models = await getReviewModels();
-    const resources = await openConversationHarness(models);
+    const reviewId = reviewIdSchema.parse(randomUUID());
+    const resources = await openConversationHarness(reviewId, "create", models);
     const { harness, context } = resources;
 
     try {
-      await ensureNoPendingWork(harness, context);
-
-      const conversation = await harness.createConversation({
-        ownership: { kind: "ownerless" },
+      const conversation = await harness.root(context, {
         agent: { model: MODEL, thinkingLevel: "high", instructions: input.systemPrompt, tools: [] },
         init: async (tx, conversationId) => {
           const state = await tx.doc(ReviewDoc, conversationId);
 
           state.input = input;
         },
-      }, context);
+      });
 
       const state = await readReviewState(conversation, harness, context);
 
-      return new ReviewConversation(conversation, state, resources, { current: models });
+      return new ReviewConversation(reviewId, conversation, state, resources, { current: models });
     } catch (error) {
       await resources.close();
 
@@ -76,14 +77,14 @@ export class ReviewConversation {
     }
   }
 
-  static async open(reviewId: ConversationId) {
+  static async open(reviewId: ReviewId) {
     const emptyModels = createModels();
     const modelAccess: { current?: Models } = {};
-    const resources = await openConversationHarness(() => modelAccess.current ?? emptyModels);
+    const resources = await openConversationHarness(reviewId, "resume", () => modelAccess.current ?? emptyModels);
     const { harness, context } = resources;
 
     try {
-      const conversation = await harness.conversation(reviewId, context);
+      const conversation = await harness.conversation(ROOT_CONVERSATION_ID, context);
 
       if (!conversation) {
         throw new ConversationError(`Review ${reviewId} not found.`);
@@ -91,7 +92,7 @@ export class ReviewConversation {
 
       const state = await readReviewState(conversation, harness, context);
 
-      return new ReviewConversation(conversation, state, resources, modelAccess);
+      return new ReviewConversation(reviewId, conversation, state, resources, modelAccess);
     } catch (error) {
       await resources.close();
 
@@ -108,7 +109,7 @@ export class ReviewConversation {
     const { context } = this.resources;
 
     if (requestId === null) {
-      throw new ConversationError(`Review ${this.conversation.id} has no saved request ID.`);
+      throw new ConversationError(`Review ${this.id} has no saved request ID.`);
     }
 
     try {
@@ -194,7 +195,7 @@ export class ReviewConversation {
         throw new ConversationError("The saved analysis submission was not found.");
       }
 
-      await this.prepareAnalysisRuntime(context, this.conversation.id);
+      await this.prepareAnalysisRuntime(context);
 
       return await waitForAnalysisResult(this.conversation, this.resources.harness, submission, context);
     } catch (error) {
@@ -226,17 +227,15 @@ export class ReviewConversation {
     return this.resources.close();
   }
 
-  private async prepareAnalysisRuntime(context: Context, allowedConversationId?: ConversationId) {
-    const { harness, registry } = this.resources;
+  private async prepareAnalysisRuntime(context: Context) {
+    const { registry, snapshotPath } = this.resources;
 
     try {
-      await ensureNoPendingWork(harness, context, allowedConversationId);
-
       if (!this.modelAccess.current) {
         this.modelAccess.current = await getReviewModels();
       }
 
-      await configureReviewTools(this.conversation, registry, this.state.input, context);
+      await configureReviewTools(this.conversation, registry, this.state.input, snapshotPath, context);
     } catch (error) {
       if (error instanceof ConversationError) {
         throw error;
@@ -257,10 +256,8 @@ async function getReviewModels() {
   return models;
 }
 
-async function openConversationHarness(models: HarnessOptions["models"]) {
-  const dataDir = getDataDir();
-  const databasePath = join(dataDir, "conversations.sqlite");
-  const lockPath = join(dataDir, "conversations.lock");
+async function openConversationHarness(reviewId: ReviewId, mode: "create" | "resume", models: HarnessOptions["models"]) {
+  const { dataDir, reviewsDir, reviewDir, databasePath, snapshotPath } = getReviewPaths(reviewId);
   const context = withAbortSignal(AbortSignal.timeout(CONVERSATION_TIMEOUT_MS), BACKGROUND_CONTEXT);
   const registry = createRegistry();
 
@@ -276,7 +273,7 @@ async function openConversationHarness(models: HarnessOptions["models"]) {
     },
   };
 
-  let ownsLock = false;
+  let releaseLock: (() => Promise<void>) | undefined;
   let storage: Storage | undefined;
   let harness: Harness | undefined;
 
@@ -290,37 +287,43 @@ async function openConversationHarness(models: HarnessOptions["models"]) {
         await storage.close(BACKGROUND_CONTEXT);
         storage = undefined;
       }
-
-      if (ownsLock) {
-        await rmdir(lockPath);
-        ownsLock = false;
-      }
     } catch {
-      throw new ConversationError("Could not cleanly close conversation storage or release its lock. Confirm no process is using the database before removing conversations.lock.");
+      throw new ConversationError("Could not cleanly close conversation storage.");
+    } finally {
+      if (releaseLock) {
+        await releaseLock();
+        releaseLock = undefined;
+      }
     }
   }
 
   try {
-    await mkdir(dataDir, { recursive: true, mode: 0o700 });
+    if (mode === "create") {
+      await mkdir(dataDir, { recursive: true, mode: 0o700 });
+    }
 
     if (((await stat(dataDir)).mode & 0o077) !== 0) {
       throw new ConversationError("The application data directory must be private (permissions 0700). Set its permissions before running a conversation.");
     }
 
-    try {
-      await mkdir(lockPath, { mode: 0o700 });
-      ownsLock = true;
-    } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "EEXIST") {
-        throw new ConversationError("Conversation storage is locked. Stop the other conversation process first. After a crash, remove conversations.lock from the application data directory only after confirming no process is using it.");
-      }
-
-      throw error;
+    if (mode === "create") {
+      await mkdir(reviewsDir, { recursive: true, mode: 0o700 });
+      await mkdir(reviewDir, { mode: 0o700 });
     }
 
-    const file = await open(databasePath, "a", 0o600);
+    const lockKey = mode === "resume"
+      ? await realpath(databasePath)
+      : join(await realpath(reviewDir), basename(databasePath));
+
+    releaseLock = await processLock(lockKey);
+
+    const file = await open(databasePath, mode === "create" ? "wx" : "r+", 0o600);
 
     try {
+      if (mode === "resume" && (await file.stat()).size === 0) {
+        throw new ConversationError(`Review ${reviewId} not found.`);
+      }
+
       await file.chmod(0o600);
     } finally {
       await file.close();
@@ -339,9 +342,17 @@ async function openConversationHarness(models: HarnessOptions["models"]) {
     storage = await openNodeSqliteStorage(databasePath);
     harness = await Harness.open(storage, options, context);
 
-    return { harness, context, registry, close };
+    return { harness, context, registry, snapshotPath, close };
   } catch (error) {
     await close();
+
+    if (isChordError(error, "unavailable") && error.reason === "locked") {
+      throw new ConversationError(`Review ${reviewId} is already running.`);
+    }
+
+    if (mode === "resume" && error instanceof Error && "code" in error && error.code === "ENOENT") {
+      throw new ConversationError(`Review ${reviewId} not found.`);
+    }
 
     if (error instanceof ConversationError) {
       throw error;
@@ -351,27 +362,13 @@ async function openConversationHarness(models: HarnessOptions["models"]) {
   }
 }
 
-async function ensureNoPendingWork(harness: Harness, context: Context, allowedConversationId?: ConversationId) {
-  const pending = await harness.inspect(context);
-  const hasPendingTasks = pending.tasks.some(({ record }) => record.conversationId !== allowedConversationId);
-  const hasPendingSubmissions = pending.submissions.some((submission) => submission.conversationId !== allowedConversationId);
-
-  if (hasPendingTasks || hasPendingSubmissions) {
-    if (allowedConversationId !== undefined) {
-      throw new ConversationError("Cannot resume this analysis while the database contains unfinished work for another review.");
-    }
-
-    throw new ConversationError("The database contains unfinished work. It will not be resumed automatically and no new request will be submitted. Keep the database for explicit recovery.");
-  }
-}
-
 async function readReviewState(conversation: Conversation, harness: Harness, context: Context) {
   const state = await harness.snapshot(ReviewDoc, conversation.id, context);
 
   const input = state?.input;
 
   if (!state || !input) {
-    throw new ConversationError(`Review ${conversation.id} has no saved review input.`);
+    throw new ConversationError("The review has no saved input.");
   }
 
   return { ...state, input };
@@ -569,15 +566,13 @@ async function readReportRejectionError(conversation: Conversation, entryId: Ent
   return new ReportRejectionLimitError(detail ? `${message}\n${detail}` : message);
 }
 
-async function configureReviewTools(conversation: Conversation, registry: Registry, input: ReviewInput, context: Context) {
-  const snapshotPath = getSnapshotPath(conversation.id);
-
+async function configureReviewTools(conversation: Conversation, registry: Registry, input: ReviewInput, snapshotPath: string, context: Context) {
   const tools = [
     createSnapshotReadTool(snapshotPath),
     createSnapshotListTool(snapshotPath),
     createSnapshotSearchTool(snapshotPath),
     createMergeBaseReadTool(input),
-    submitReviewReportTool,
+    createSubmitReviewReportTool(snapshotPath),
   ];
 
   registry.install(defineExtension({

@@ -1,13 +1,11 @@
 import { mkdir, rm } from "node:fs/promises";
-import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import type { ConversationId } from "@earendil-works/pi-durable";
 import { Octokit } from "octokit";
 import { extract } from "tar";
-import { getDataDir } from "./auth.js";
+import { getReviewPaths, type ReviewId } from "./review-paths.js";
 
-export async function downloadSnapshot(reviewId: ConversationId, owner: string, repo: string, head_sha: string, token: string) {
+export async function downloadSnapshot(reviewId: ReviewId, owner: string, repo: string, head_sha: string, token: string) {
   const octokit = new Octokit({
     auth: token,
     throttle: {
@@ -16,7 +14,7 @@ export async function downloadSnapshot(reviewId: ConversationId, owner: string, 
     },
   });
 
-  const snapshotPath = getSnapshotPath(reviewId);
+  const { snapshotPath } = getReviewPaths(reviewId);
 
   const response = await octokit.rest.repos.downloadTarballArchive({
     owner,
@@ -46,14 +44,8 @@ export async function downloadSnapshot(reviewId: ConversationId, owner: string, 
   return snapshotPath;
 }
 
-export async function removeSnapshot(reviewId: ConversationId) {
-  await rm(getSnapshotPath(reviewId), { recursive: true, force: true });
-}
+export async function removeSnapshot(reviewId: ReviewId) {
+  const { snapshotPath } = getReviewPaths(reviewId);
 
-export function getSnapshotPath(reviewId: ConversationId) {
-  if (!Number.isSafeInteger(reviewId) || reviewId <= 0) {
-    throw new Error("Snapshot review ID must be a positive safe integer.");
-  }
-
-  return join(getDataDir(), "snapshots", String(reviewId), "snapshot");
+  await rm(snapshotPath, { recursive: true, force: true });
 }

@@ -1,12 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { ConversationId } from '@earendil-works/pi-durable';
 import { RequestError } from 'octokit';
 import { z } from 'zod';
 import { getMergeBaseSha, getPullRequest, getPullRequestFiles, MAX_FILES, ReviewInputLimitError } from './github.js';
 import { getAuthStatus, login, logout } from './auth.js';
 import { ReviewConversation } from './conversation.js';
+import { reviewIdSchema, type ReviewId } from './review-paths.js';
 import type { ReviewReport } from './review-report.js';
 import { ReviewDoc, type ReviewInput } from './review-state.js';
 import { downloadSnapshot, removeSnapshot } from './snapshot.js';
@@ -39,8 +39,8 @@ if (args.values.help) {
   console.log(`
       Usage: pnpm dev <command>
       Commands:
-      review <PR_URL>  Fetch a GitHub pull request snapshot.
-      resume <reviewId>  Continue a review that has not started analysis.
+      review <PR_URL>  Start a new pull request review.
+      resume <reviewId>  Resume a review by UUID or print its saved report.
       auth login      Sign in to a model provider using OAuth.
       auth status     Show saved credential status for supported providers.
       auth logout <provider>  Remove local credentials for a supported provider.
@@ -126,16 +126,15 @@ if (positionals[0] === "resume") {
     process.exit(1);
   }
 
-  const rawReviewId = positionals[1];
-  const reviewId = Number(rawReviewId);
+  const reviewId = reviewIdSchema.safeParse(positionals[1]);
 
-  if (!/^[0-9]+$/.test(rawReviewId) || !Number.isSafeInteger(reviewId) || reviewId <= 0) {
-    console.error("Review ID must be a positive safe integer.");
+  if (!reviewId.success) {
+    console.error("Review ID must be a UUID v4.");
     process.exit(1);
   }
 
   try {
-    const review = await ReviewConversation.open(reviewId as ConversationId);
+    const review = await ReviewConversation.open(reviewId.data);
 
     try {
       let report: ReviewReport;
@@ -178,7 +177,7 @@ if (positionals[0] === "resume") {
         report = await review.startAnalysis();
       }
 
-      await finishReview(review.conversation.id, report);
+      await finishReview(review.id, report);
     } finally {
       await review.close();
     }
@@ -415,13 +414,13 @@ let review: ReviewConversation | undefined;
 try {
   review = await ReviewConversation.create(reviewInput);
 
-  console.error(`Review ID: ${review.conversation.id}`);
+  console.error(`Review ID: ${review.id}`);
 
   await prepareReviewSnapshot(review, githubToken);
 
   const report = await review.startAnalysis();
 
-  await finishReview(review.conversation.id, report);
+  await finishReview(review.id, report);
 } catch (error) {
   const message = error instanceof Error
     ? error.message
@@ -444,7 +443,7 @@ try {
   }
 }
 
-async function finishReview(reviewId: ConversationId, report: ReviewReport) {
+async function finishReview(reviewId: ReviewId, report: ReviewReport) {
   try {
     await removeSnapshot(reviewId);
   } catch {
@@ -473,7 +472,7 @@ async function prepareReviewSnapshot(review: ReviewConversation, githubToken: st
   let snapshotError: string | null = null;
 
   try {
-    await downloadSnapshot(conversation.id, input.owner, input.repo, input.pullRequest.head.sha, githubToken);
+    await downloadSnapshot(review.id, input.owner, input.repo, input.pullRequest.head.sha, githubToken);
   } catch {
     snapshotError = "Failed to prepare the repository snapshot. Check GitHub access, connectivity, application data directory permissions and available disk space.";
   }

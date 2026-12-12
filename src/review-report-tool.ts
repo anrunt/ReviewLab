@@ -5,7 +5,6 @@ import { ReviewPatchExecutionError, ReviewPatchValidationError, validateReviewPa
 import { reviewReportSchema, type ReviewReport } from "./review-report.js";
 import { ReviewDoc } from "./review-state.js";
 import { readSnapshotFile, SnapshotFilePathError } from "./snapshot-tools.js";
-import { getSnapshotPath } from "./snapshot.js";
 
 const REPORT_VALIDATION_FAILED = "report_validation_failed";
 
@@ -20,63 +19,65 @@ type ReportTechnicalCode = keyof typeof reportTechnicalMessages;
 
 class ReviewSnapshotReadError extends Error {}
 
-export const submitReviewReportTool = defineTool({
-  name: "submit_review_report",
-  description: "Submit the complete review report after finishing the analysis.",
-  parameters: z.toJSONSchema(reviewReportSchema, { io: "input" }),
-  async execute(args, api, context) {
-    const parsed = reviewReportSchema.safeParse(args);
+export const SUBMIT_REVIEW_REPORT_TOOL_NAME = "submit_review_report";
 
-    if (!parsed.success) {
-      return rejectReport(parsed.error.issues.map(({ path, message }) => {
-        const field = path.map(String).join(".");
+export function createSubmitReviewReportTool(snapshotPath: string) {
+  return defineTool({
+    name: SUBMIT_REVIEW_REPORT_TOOL_NAME,
+    description: "Submit the complete review report after finishing the analysis.",
+    parameters: z.toJSONSchema(reviewReportSchema, { io: "input" }),
+    async execute(args, api, context) {
+      const parsed = reviewReportSchema.safeParse(args);
 
-        return field ? `${field}: ${message}` : message;
-      }));
-    }
+      if (!parsed.success) {
+        return rejectReport(parsed.error.issues.map(({ path, message }) => {
+          const field = path.map(String).join(".");
 
-    const report = parsed.data;
-    let errors: string[];
-
-    try {
-      const snapshotPath = getSnapshotPath(api.conversationId);
-
-      errors = await validateReportFindings(report, snapshotPath, context.abortSignal);
-    } catch (error) {
-      context.abortSignal?.throwIfAborted();
-
-      if (error instanceof ReviewPatchExecutionError && error.phase === "git") {
-        return failReport("report_git_failed");
+          return field ? `${field}: ${message}` : message;
+        }));
       }
 
-      if (error instanceof ReviewSnapshotReadError || error instanceof ReviewPatchExecutionError) {
-        return failReport("report_snapshot_unavailable");
+      const report = parsed.data;
+      let errors: string[];
+
+      try {
+        errors = await validateReportFindings(report, snapshotPath, context.abortSignal);
+      } catch (error) {
+        context.abortSignal?.throwIfAborted();
+
+        if (error instanceof ReviewPatchExecutionError && error.phase === "git") {
+          return failReport("report_git_failed");
+        }
+
+        if (error instanceof ReviewSnapshotReadError || error instanceof ReviewPatchExecutionError) {
+          return failReport("report_snapshot_unavailable");
+        }
+
+        return failReport("report_execution_failed");
       }
 
-      return failReport("report_execution_failed");
-    }
+      if (errors.length > 0) {
+        return rejectReport(errors);
+      }
 
-    if (errors.length > 0) {
-      return rejectReport(errors);
-    }
+      try {
+        await api.commit(async (tx) => {
+          const state = await tx.doc(ReviewDoc, api.conversationId);
 
-    try {
-      await api.commit(async (tx) => {
-        const state = await tx.doc(ReviewDoc, api.conversationId);
+          state.report = report;
+        }, context);
+      } catch {
+        context.abortSignal?.throwIfAborted();
 
-        state.report = report;
-      }, context);
-    } catch {
-      context.abortSignal?.throwIfAborted();
+        return failReport("report_storage_failed");
+      }
 
-      return failReport("report_storage_failed");
-    }
-
-    return {
-      output: [{ type: "text", text: "Review report structure, locations and proposed diffs validated." }],
-    };
-  },
-});
+      return {
+        output: [{ type: "text", text: "Review report structure, locations and proposed diffs validated." }],
+      };
+    },
+  });
+}
 
 export function isReportRejectionCode(code: string | undefined) {
   return code === "invalid_arguments" || code === REPORT_VALIDATION_FAILED;

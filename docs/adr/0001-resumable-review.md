@@ -20,7 +20,9 @@ Poprawne zakończenie oznacza przejście walidacji raportu i jego trwały zapis.
 
 Nie ograniczamy liczby wywołań narzędzi. Wznowienie po awarii zachowuje wykorzystaną próbę korekty raportu. Włączamy automatyczną kompakcję kontekstu podczas długich analiz.
 
-Jeden Harness ma wyłączny dostęp do bazy rozmów, ponieważ adapter SQLite pi-durable nie koordynuje wielu instancji Harnessu. Zgłoszenie pracy lub oczekiwanie na zapisane zgłoszenie uruchamia planowanie dla całego Harnessu. Przed tymi operacjami sprawdzamy zaległą pracę innych rozmów, ponieważ bieżące uruchomienie ładuje narzędzia snapshotu tylko dla jednego review.
+Każde review ma własny UUID i katalog `reviews/<uuid>/` z bazą `conversation.sqlite` oraz snapshotem w `snapshot/`. Proces CLI otwiera osobny Harness dla tej bazy. Polecenie `review` tworzy w niej główną rozmowę pi-durable, a `resume <uuid>` odczytuje istniejącą rozmowę. Identyfikator rozmowy jest lokalny dla bazy. Planowanie pracy przez Harness obejmuje tylko wybrane review.
+
+Adapter SQLite pi-durable nie koordynuje wielu instancji Harnessu. Przed otwarciem bazy proces uzyskuje blokadę `processLock` dla jej pełnej ścieżki i zwalnia ją po zamknięciu Harnessu. Różne review mogą działać równolegle. Próba równoczesnego wznowienia tego samego review kończy się błędem w drugim procesie.
 
 Anulowanie oczekiwania zostawia generowanie aktywne. Gdy przerywamy aktywne żądanie, wywołujemy `conversation.abort` z osobnym kontekstem, aby pi-durable mógł zapisać przerwanie i wysłać sygnał do żądania modelu. Zamykanie zasobów też używa kontekstu niezależnego od limitu review. Po otwarciu Harness odpowiada za zamknięcie swojej bazy. Jeśli otwarcie Harnessu się nie powiedzie, bazę zamyka aplikacja.
 

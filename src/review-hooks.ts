@@ -9,10 +9,10 @@ import {
   type TaskId,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { getReportTechnicalErrorMessage, isReportRejectionCode, submitReviewReportTool } from "./review-report-tool.js";
+import { getReportTechnicalErrorMessage, isReportRejectionCode, SUBMIT_REVIEW_REPORT_TOOL_NAME } from "./review-report-tool.js";
 import { ReviewDoc } from "./review-state.js";
 
-const REPORT_REMINDER = "Submit the complete review using submit_review_report now.";
+const REPORT_REMINDER = `Submit the complete review using ${SUBMIT_REVIEW_REPORT_TOOL_NAME} now.`;
 
 export function createReviewHooks(conversation: Conversation) {
   return [hook(GenerationTask, {
@@ -22,7 +22,7 @@ export function createReviewHooks(conversation: Conversation) {
           const entry = await tx.entry(ToolResultEntry, entryId);
           const result = entry?.model?.[0];
 
-          if (result?.role === "toolResult" && result.toolName === submitReviewReportTool.name) {
+          if (result?.role === "toolResult" && result.toolName === SUBMIT_REVIEW_REPORT_TOOL_NAME) {
             const state = await tx.doc(ReviewDoc, conversation.id);
 
             if (state.reportToolResultId === null || entryId > state.reportToolResultId) {
