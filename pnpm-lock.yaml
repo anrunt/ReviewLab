@@ -165,6 +165,24 @@ settings:
 importers:
 
   .:
+    devDependencies:
+      '@oxlint/plugins':
+        specifier: 1.82.0
+        version: 1.82.0
+      '@types/node':
+        specifier: ^24.19.1
+        version: 24.19.1
+      oxlint:
+        specifier: 1.82.0
+        version: 1.82.0
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+
+  apps/cli:
     dependencies:
       '@earendil-works/chord':
         specifier: 1.4.0
@@ -190,22 +208,6 @@ importers:
       zod:
         specifier: ^4.6.5
         version: 4.6.5
-    devDependencies:
-      '@oxlint/plugins':
-        specifier: 1.82.0
-        version: 1.82.0
-      '@types/node':
-        specifier: ^24.19.1
-        version: 24.19.1
-      oxlint:
-        specifier: 1.82.0
-        version: 1.82.0
-      tsx:
-        specifier: ^4.23.15
-        version: 4.23.15
-      typescript:
-        specifier: ^7.0.2
-        version: 7.0.2
 
 packages:
 

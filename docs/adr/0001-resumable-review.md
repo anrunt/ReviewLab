@@ -12,7 +12,9 @@ Przyjmujemy koszt obsługi trwałego stanu i odtwarzania przerwanej pracy, aby a
 
 Każde review otrzymuje identyfikator i jest wznawiane jawną komendą. Wznowienie wykorzystuje zapisane wejście i konfigurację; zwykłe uruchomienie review dla URL-a PR-a rozpoczyna nową ocenę.
 
-Każdy snapshot znajduje się we własnym katalogu danych aplikacji, poza systemowym katalogiem tymczasowym. Niedokończone review zachowuje snapshot między uruchomieniami. Dopiero poprawne zakończenie review pozwala usunąć jego pliki, z zachowaniem raportu, rozmowy i danych wejściowych. Nowe commity wymagają pobrania nowego snapshotu.
+Każdy snapshot znajduje się we własnym katalogu danych aplikacji, poza systemowym katalogiem tymczasowym. Review oczekujące na wznowienie zachowuje snapshot między uruchomieniami. Po poprawnym zakończeniu review usuwamy pliki snapshotu, zachowując raport, rozmowę i dane wejściowe. Nowe commity wymagają pobrania nowego snapshotu.
+
+Wyjątkiem jest cofnięcie dostępu do repozytorium podczas automatycznego review. Serwer zatrzymuje pracę i usuwa snapshot anulowanego review, ponieważ nie będzie go wznawiał. Dotychczasowe raporty i rozmowy pozostają zapisane i mogą zawierać fragmenty kodu.
 
 Ponowienie przygotowania snapshotu usuwa poprzednią zawartość katalogu ekstrakcji, ponieważ przerwane rozpakowywanie może pozostawić częściowe pliki. Podczas ekstrakcji pomijamy jeden segment ścieżki, ponieważ GitHub umieszcza zawartość archiwum w katalogu nadrzędnym. Dzięki temu narzędzia snapshotu używają ścieżek względnych wobec katalogu głównego repozytorium.
 

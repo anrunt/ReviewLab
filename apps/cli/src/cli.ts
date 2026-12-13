@@ -379,7 +379,7 @@ if (filesWithoutPatch.length > 0) {
 let systemPrompt: string;
 
 try {
-  systemPrompt = await readFile(new URL('../SYSTEM-PROMPT.md', import.meta.url), 'utf8');
+  systemPrompt = await readFile(new URL('../../../SYSTEM-PROMPT.md', import.meta.url), 'utf8');
 } catch {
   console.error("Failed to read SYSTEM-PROMPT.md. Check that the file exists and is readable.");
   process.exit(1);

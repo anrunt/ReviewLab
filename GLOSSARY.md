@@ -7,6 +7,12 @@ Ocena zmian w pull requeście pod kątem wprowadzonych błędów.
 **Review**:
 Jedna ocena zmian w PR-ze, odnosząca się do ustalonych wersji kodu, kontekstu i zasad oceny. Wznowienie kontynuuje tę samą ocenę; ocena nowych commitów jest nowym review.
 
+**Automatyczne review**:
+Review zlecane na podstawie zdarzenia w PR-ze w repozytorium wybranym przez użytkownika. Nie wymaga osobnego polecenia dla danego PR-a.
+
+**Zlecenie review**:
+Prośba o ocenę konkretnego PR-a, która może czekać na rozpoczęcie analizy. Wznowienie przerwanego review lub ponowienie publikacji jego raportu pozostaje częścią tego samego zlecenia.
+
 **Raport review**:
 Wynik oceny zmian w pull requeście, przeznaczony dla osoby zlecającej review. Jego główną treścią są znalezione problemy; uwagi o stylu i konkretne pozytywy mają znaczenie drugorzędne.
 
