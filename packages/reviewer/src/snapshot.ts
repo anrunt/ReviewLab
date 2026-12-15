@@ -1,11 +1,13 @@
-import { mkdir, rm } from "node:fs/promises";
+import { access, constants, lstat, mkdir, rm } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { extract } from "tar";
 import { createGitHubClient } from "./github.js";
 import { getReviewPaths, type ReviewId } from "./review-paths.js";
 
-export async function downloadSnapshot(reviewId: ReviewId, owner: string, repo: string, head_sha: string, token: string, signal?: AbortSignal) {
+export class SnapshotError extends Error {}
+
+export async function downloadSnapshot(reviewId: ReviewId, owner: string, repo: string, head_sha: string, token: string, signal: AbortSignal) {
   const octokit = createGitHubClient(token, signal);
 
   const { snapshotPath } = getReviewPaths(reviewId);
@@ -37,6 +39,22 @@ export async function downloadSnapshot(reviewId: ReviewId, owner: string, repo: 
   );
 
   return snapshotPath;
+}
+
+export async function ensureSnapshotAvailable(reviewId: ReviewId) {
+  const { snapshotPath } = getReviewPaths(reviewId);
+  let isDirectory: boolean;
+
+  try {
+    isDirectory = (await lstat(snapshotPath)).isDirectory();
+    await access(snapshotPath, constants.R_OK | constants.X_OK);
+  } catch {
+    throw new SnapshotError("The review snapshot is missing or inaccessible. Check the snapshot directory and its permissions.");
+  }
+
+  if (!isDirectory) {
+    throw new SnapshotError("The review snapshot is not a directory.");
+  }
 }
 
 export async function removeSnapshot(reviewId: ReviewId) {

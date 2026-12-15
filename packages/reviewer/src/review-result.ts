@@ -13,6 +13,8 @@ export type ReviewError = {
     | "GITHUB_FAILED"
     | "INVALID_REVIEW_INPUT"
     | "OPENAI_LOGIN_REQUIRED"
+    | "MODEL_ERROR"
+    | "RETRY_NOT_ALLOWED"
     | "SNAPSHOT_FAILED"
     | "CONVERSATION_FAILED";
   message: string;

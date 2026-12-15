@@ -102,7 +102,7 @@ export function createSnapshotSearchTool(snapshotPath: string) {
 
 export function createMergeBaseReadTool(
   input: Pick<ReviewInput, "owner" | "repo" | "mergeBaseSha">,
-  githubToken: string | undefined,
+  githubToken: string,
 ) {
   return defineTool({
     name: "read_merge_base_file",
@@ -119,10 +119,6 @@ export function createMergeBaseReadTool(
       maxLines: MAX_REPOSITORY_FILE_BYTES + 1,
     },
     execute: async ({ filePath }, _api, context) => {
-      if (!githubToken?.trim()) {
-        throw new Error("Missing GitHub token. Historical file contents are unavailable.");
-      }
-
       const text = await getRepositoryFileText({
         token: githubToken,
         owner: input.owner,

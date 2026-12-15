@@ -1,34 +1,30 @@
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { RequestError } from "octokit";
 import { z } from "zod";
-import { OpenAILoginRequiredError } from "./auth.js";
-import { ConversationError, ConversationInterruptedError, ReviewConversation } from "./conversation.js";
+import { ReviewConversation } from "./conversation.js";
 import { getMergeBaseSha, getPullRequest, getPullRequestFiles, MAX_FILES, ReviewInputError } from "./github.js";
-import type { ReviewId } from "./review-paths.js";
-import type { ReviewError, ReviewResult, ReviewWarning } from "./review-result.js";
-import { ReviewDoc, type ReviewInput } from "./review-state.js";
-import { downloadSnapshot, removeSnapshot } from "./snapshot.js";
+import { closeReview, completeReview, getReviewFailure, prepareReviewSnapshot, validateReviewOptions, type ReviewOptions } from "./review-lifecycle.js";
+import type { ReviewError, ReviewResult } from "./review-result.js";
+import type { ReviewInput } from "./review-state.js";
 
-export type RunReviewOptions = {
-  reviewId: ReviewId;
+export type RunReviewOptions = ReviewOptions & {
   owner: string;
   repo: string;
   prNumber: number;
-  githubToken: string;
   systemPrompt: string;
-  signal: AbortSignal;
 };
 
-class SnapshotError extends Error {}
-
 export async function runReview(options: RunReviewOptions): Promise<ReviewResult> {
+  const invalid = validateReviewOptions(options);
+
+  if (invalid) {
+    return invalid;
+  }
+
   const { reviewId, githubToken, signal } = options;
-  const warnings: ReviewWarning[] = [];
   let input: ReviewInput;
 
   try {
-    signal.throwIfAborted();
-    input = await prepareReviewInput(options, warnings);
+    input = await prepareReviewInput(options);
   } catch (error) {
     if (signal.aborted) {
       return { status: "interrupted", reviewId, message: "Review interrupted while fetching pull request data." };
@@ -48,41 +44,16 @@ export async function runReview(options: RunReviewOptions): Promise<ReviewResult
     signal.throwIfAborted();
 
     const report = await review.startAnalysis(signal);
-    const cleanupWarning = await cleanupReviewSnapshot(reviewId);
 
-    if (cleanupWarning) {
-      warnings.push(cleanupWarning);
-    }
-
-    result = { status: "completed", reviewId, report, warnings };
+    result = await completeReview(review, report);
   } catch (error) {
-    if (error instanceof ConversationInterruptedError || (signal.aborted && error === signal.reason)) {
-      result = { status: "interrupted", reviewId, message: "Review interrupted." };
-    } else {
-      result = { status: "failed", reviewId, error: getAnalysisError(error) };
-    }
+    result = getReviewFailure(options, error);
   }
 
-  if (review) {
-    try {
-      await review.close();
-    } catch {
-      const message = "Could not cleanly close conversation storage.";
-
-      if (result.status === "completed") {
-        result.warnings.push({ code: "CONVERSATION_CLOSE_FAILED", message });
-      } else if (result.status === "interrupted") {
-        result.message += ` ${message}`;
-      } else {
-        result.error.message += ` ${message}`;
-      }
-    }
-  }
-
-  return result;
+  return closeReview(review, result);
 }
 
-async function prepareReviewInput(options: RunReviewOptions, warnings: ReviewWarning[]): Promise<ReviewInput> {
+async function prepareReviewInput(options: RunReviewOptions): Promise<ReviewInput> {
   const { owner, repo, prNumber, githubToken, systemPrompt, signal } = options;
   const request = { token: githubToken, owner, repo, prNumber, signal };
   const pullRequest = await getPullRequest(request);
@@ -105,20 +76,8 @@ async function prepareReviewInput(options: RunReviewOptions, warnings: ReviewWar
     throw new ReviewInputError(`Incomplete pull request file list: expected ${pullRequestAfter.changed_files} files, received ${files.length}. Review aborted.`);
   }
 
-  const filesWithoutPatch = files.filter((file) => !file.patch?.trim());
-  const filesWithPatchCount = files.length - filesWithoutPatch.length;
-
-  if (filesWithPatchCount === 0) {
+  if (!files.some((file) => file.patch?.trim())) {
     throw new ReviewInputError("No text patches are available for review. Review aborted.");
-  }
-
-  if (filesWithoutPatch.length > 0) {
-    const filenames = filesWithoutPatch.map((file) => `- ${file.filename}`).join("\n");
-
-    warnings.push({
-      code: "MISSING_PATCHES",
-      message: `Review input is partial: ${filesWithPatchCount} of ${files.length} files have non-empty text patches. Files without a text patch:\n${filenames}`,
-    });
   }
 
   const mergeBaseSha = await getMergeBaseSha({
@@ -131,40 +90,6 @@ async function prepareReviewInput(options: RunReviewOptions, warnings: ReviewWar
   });
 
   return { owner, repo, pullRequest, mergeBaseSha, files, systemPrompt };
-}
-
-export async function prepareReviewSnapshot(review: ReviewConversation, githubToken: string, signal?: AbortSignal) {
-  const { conversation, state: { input } } = review;
-  let snapshotError: string | null = null;
-
-  try {
-    await downloadSnapshot(review.id, input.owner, input.repo, input.pullRequest.head.sha, githubToken, signal);
-  } catch {
-    signal?.throwIfAborted();
-    snapshotError = "Failed to prepare the repository snapshot. Check GitHub access, connectivity, application data directory permissions and available disk space.";
-  }
-
-  try {
-    await conversation.commit(async (tx) => {
-      const state = await tx.doc(ReviewDoc, conversation.id);
-      state.stage = snapshotError === null ? "snapshot_ready" : "preparing_snapshot";
-      state.lastError = snapshotError;
-    }, BACKGROUND_CONTEXT);
-  } catch {
-    throw new SnapshotError("Failed to save the snapshot preparation status. Keep the review data for recovery.");
-  }
-
-  if (snapshotError !== null) {
-    throw new SnapshotError(snapshotError);
-  }
-}
-
-export async function cleanupReviewSnapshot(reviewId: ReviewId): Promise<ReviewWarning | undefined> {
-  try {
-    await removeSnapshot(reviewId);
-  } catch {
-    return { code: "SNAPSHOT_CLEANUP_FAILED", message: "Could not remove the review snapshot." };
-  }
 }
 
 function getInputError(error: unknown): ReviewError {
@@ -217,20 +142,4 @@ function getInputError(error: unknown): ReviewError {
   }
 
   return { code: "GITHUB_FAILED", message: `GitHub API request failed (HTTP ${error.status}).` };
-}
-
-function getAnalysisError(error: unknown): ReviewError {
-  if (error instanceof OpenAILoginRequiredError) {
-    return { code: "OPENAI_LOGIN_REQUIRED", message: error.message };
-  }
-
-  if (error instanceof SnapshotError) {
-    return { code: "SNAPSHOT_FAILED", message: error.message };
-  }
-
-  if (error instanceof ConversationError) {
-    return { code: "CONVERSATION_FAILED", message: error.message };
-  }
-
-  return { code: "CONVERSATION_FAILED", message: "Failed to run review conversation." };
 }

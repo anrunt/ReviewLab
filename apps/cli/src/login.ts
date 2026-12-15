@@ -2,7 +2,7 @@ import { createInterface, type Interface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import type { AuthInteraction } from "@earendil-works/pi-ai";
 import { CredentialSynchronizationError, type ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { getInstallationId, getModelRuntime, supportedProviderIds } from "./auth.js";
+import { getInstallationId, getModelRuntime, supportedProviderIds } from "@review-lab/reviewer/auth";
 
 export async function login(): Promise<{
   providerId: string;

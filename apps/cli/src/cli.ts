@@ -1,13 +1,19 @@
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
+import {
+  generateReviewId,
+  resumeReview,
+  retryReview,
+  reviewIdSchema,
+  runReview,
+  type ReviewId,
+  type ReviewReport,
+  type ReviewResult,
+  type ReviewWarning,
+} from '@review-lab/reviewer';
+import { getAuthStatus, logout, LogoutSynchronizationError } from '@review-lab/reviewer/auth';
 import { z } from 'zod';
-import { getAuthStatus, logout, LogoutSynchronizationError, OpenAILoginRequiredError } from './auth.js';
-import { ReviewConversation } from './conversation.js';
 import { login } from './login.js';
-import { generateReviewId, reviewIdSchema, type ReviewId } from './review-paths.js';
-import type { ReviewReport } from './review-report.js';
-import type { ReviewResult, ReviewWarning } from './review-result.js';
-import { cleanupReviewSnapshot, prepareReviewSnapshot, runReview } from './run-review.js';
 
 let args: ReturnType<typeof parseArgs>;
 
@@ -39,6 +45,7 @@ if (args.values.help) {
       Commands:
       review <PR_URL>  Start a new pull request review.
       resume <reviewId>  Resume a review by UUID or print its saved report.
+      retry <reviewId>  Retry an analysis that ended with a model error.
       auth login      Sign in to a model provider using OAuth.
       auth status     Show saved credential status for supported providers.
       auth logout <provider>  Remove local credentials for a supported provider.
@@ -123,9 +130,9 @@ if (positionals[0] === "auth") {
   process.exit(0);
 }
 
-if (positionals[0] === "resume") {
+if (positionals[0] === "resume" || positionals[0] === "retry") {
   if (positionals.length !== 2) {
-    console.error("Usage: pnpm dev resume <reviewId>");
+    console.error(`Usage: pnpm dev ${positionals[0]} <reviewId>`);
     process.exit(1);
   }
 
@@ -136,66 +143,21 @@ if (positionals[0] === "resume") {
     process.exit(1);
   }
 
-  try {
-    const githubToken = process.env.GITHUB_TOKEN;
-    const review = await ReviewConversation.open(reviewId.data, githubToken);
+  const githubToken = getGitHubToken();
+  let result: ReviewResult;
 
-    try {
-      let report: ReviewReport;
+  {
+    using cancellation = createReviewCancellation();
+    const options = { reviewId: reviewId.data, githubToken, signal: cancellation.signal };
 
-      if (review.state.stage === "analyzing") {
-        let submission = await review.findAnalysisSubmission();
-
-        if (submission?.status === "queued" || submission?.status === "placed") {
-          using cancellation = createReviewCancellation();
-          submission = await review.waitForAnalysisSubmission(submission, cancellation.signal);
-
-          if (submission.status === "unanswered") {
-            throw new Error("The resumed analysis ended without an answer.");
-          }
-        }
-
-        if (submission?.status === "done") {
-          report = await review.readSavedReport(submission);
-        } else if (submission?.status === "unanswered") {
-          if (submission.reason !== "model_error") {
-            throw new Error("The saved analysis ended without an answer and cannot be retried.");
-          }
-
-          using cancellation = createReviewCancellation();
-          report = await review.retryAnalysis(submission, cancellation.signal);
-        } else {
-          using cancellation = createReviewCancellation();
-          report = await review.startAnalysis(cancellation.signal);
-        }
-      } else {
-        if (review.state.stage === "preparing_snapshot") {
-          if (!githubToken || githubToken.trim().length === 0) {
-            throw new Error("Missing GITHUB_TOKEN.");
-          }
-
-          await prepareReviewSnapshot(review, githubToken);
-        }
-
-        using cancellation = createReviewCancellation();
-        report = await review.startAnalysis(cancellation.signal);
-      }
-
-      const warning = await cleanupReviewSnapshot(review.id);
-
-      if (warning) {
-        printReviewWarning(warning, review.id);
-      }
-
-      await writeReviewReport(report);
-    } finally {
-      await review.close();
+    if (positionals[0] === "retry") {
+      result = await retryReview(options);
+    } else {
+      result = await resumeReview(options);
     }
-  } catch (error) {
-    printReviewError(error, "Failed to open saved review.");
-    process.exitCode = 1;
   }
 
+  await printReviewResult(result);
   process.exit(process.exitCode ?? 0);
 }
 
@@ -271,12 +233,7 @@ if (!pathResult.success) {
 
 const [, owner, repo, , prNumber] = pathResult.data;
 
-const githubToken = process.env.GITHUB_TOKEN;
-
-if (!githubToken || githubToken.trim().length === 0) {
-  console.error("Missing GITHUB_TOKEN.");
-  process.exit(1);
-}
+const githubToken = getGitHubToken();
 
 let systemPrompt: string;
 
@@ -307,37 +264,43 @@ let result: ReviewResult;
   });
 }
 
-switch (result.status) {
-  case "completed":
-    for (const warning of result.warnings) {
-      printReviewWarning(warning, result.reviewId);
-    }
+await printReviewResult(result);
 
-    try {
-      await writeReviewReport(result.report);
-    } catch {
-      console.error(`Failed to print the saved report. Run pnpm dev resume ${result.reviewId} to print it again.`);
+async function printReviewResult(result: ReviewResult) {
+  switch (result.status) {
+    case "completed":
+      for (const warning of result.warnings) {
+        printReviewWarning(warning, result.reviewId);
+      }
+
+      try {
+        await writeReviewReport(result.report);
+      } catch {
+        console.error(`Failed to print the saved report. Run pnpm dev resume ${result.reviewId} to print it again.`);
+        process.exitCode = 1;
+      }
+
+      break;
+
+    case "interrupted":
+      console.error(result.message);
       process.exitCode = 1;
-    }
+      break;
 
-    break;
+    case "failed":
+      console.error(`Error: ${result.error.message}`);
 
-  case "interrupted":
-    console.error(result.message);
-    process.exitCode = 1;
-    break;
+      if (result.error.code === "OPENAI_LOGIN_REQUIRED") {
+        console.error("Run pnpm dev auth login and select OpenAI.");
+      } else if (result.error.code === "GITHUB_UNAUTHORIZED") {
+        console.error("Check GITHUB_TOKEN.");
+      } else if (result.error.code === "MODEL_ERROR") {
+        console.error(`After resolving the problem, run pnpm dev retry ${result.reviewId} to retry the analysis.`);
+      }
 
-  case "failed":
-    console.error(`Error: ${result.error.message}`);
-
-    if (result.error.code === "OPENAI_LOGIN_REQUIRED") {
-      console.error("Run pnpm dev auth login and select OpenAI.");
-    } else if (result.error.code === "GITHUB_UNAUTHORIZED") {
-      console.error("Check GITHUB_TOKEN.");
-    }
-
-    process.exitCode = 1;
-    break;
+      process.exitCode = 1;
+      break;
+  }
 }
 
 function printReviewWarning(warning: ReviewWarning, reviewId: ReviewId) {
@@ -348,13 +311,15 @@ function printReviewWarning(warning: ReviewWarning, reviewId: ReviewId) {
   }
 }
 
-function printReviewError(error: unknown, fallback: string) {
-  const message = error instanceof Error ? error.message : fallback;
-  console.error(`Error: ${message}`);
+function getGitHubToken() {
+  const token = process.env.GITHUB_TOKEN;
 
-  if (error instanceof OpenAILoginRequiredError) {
-    console.error("Run pnpm dev auth login and select OpenAI.");
+  if (!token?.trim()) {
+    console.error("Missing GITHUB_TOKEN.");
+    process.exit(1);
   }
+
+  return token;
 }
 
 function createReviewCancellation() {

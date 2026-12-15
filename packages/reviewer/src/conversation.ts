@@ -21,11 +21,12 @@ import {
   type SubmissionRecord,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { getConversationModelRuntime } from "./auth.js";
+import { getConversationModelRuntime, OpenAILoginRequiredError } from "./auth.js";
 import { createReviewHooks } from "./review-hooks.js";
 import { getReviewPaths, type ReviewId } from "./review-paths.js";
 import { createSubmitReviewReportTool, isReportRejectionCode } from "./review-report-tool.js";
 import { ReviewDoc, type ReviewInput, type ReviewState } from "./review-state.js";
+import { ensureSnapshotAvailable, SnapshotError } from "./snapshot.js";
 import { createMergeBaseReadTool, createSnapshotListTool, createSnapshotReadTool, createSnapshotSearchTool } from "./snapshot-tools.js";
 
 const MODEL = { provider: "openai", modelId: "gpt-6.1-sol" };
@@ -38,6 +39,12 @@ export class ConversationError extends Error {}
 
 export class ConversationInterruptedError extends ConversationError {}
 
+export class ReviewAlreadyRunningError extends ConversationError {}
+
+export class ModelError extends ConversationError {}
+
+export class RetryNotAllowedError extends ConversationError {}
+
 class ReportRejectionLimitError extends ConversationError {}
 
 type AnalysisContext = ReturnType<typeof createAnalysisContext>;
@@ -49,7 +56,7 @@ export class ReviewConversation {
     readonly state: Readonly<ReviewState> & { readonly input: ReviewInput },
     private readonly resources: Awaited<ReturnType<typeof openConversationHarness>>,
     private readonly modelAccess: { current?: Models },
-    private readonly githubToken: string | undefined,
+    private readonly githubToken: string,
   ) {}
 
   static async create(reviewId: ReviewId, input: ReviewInput, githubToken: string, signal: AbortSignal) {
@@ -81,7 +88,7 @@ export class ReviewConversation {
     }
   }
 
-  static async open(reviewId: ReviewId, githubToken?: string) {
+  static async open(reviewId: ReviewId, githubToken: string) {
     const emptyModels = createModels();
     const modelAccess: { current?: Models } = {};
     const resources = await openConversationHarness(reviewId, "resume", () => modelAccess.current ?? emptyModels);
@@ -106,6 +113,10 @@ export class ReviewConversation {
 
       throw new ConversationError("Failed to read saved review state.");
     }
+  }
+
+  get reportCorrectionExhausted() {
+    return getReportRejectionLimitEntryId(this.state) !== undefined;
   }
 
   async findAnalysisSubmission() {
@@ -157,15 +168,38 @@ export class ReviewConversation {
     return submitConversation(this.conversation, this.resources.harness, this.state.input, analysis);
   }
 
-  async retryAnalysis(previous: SubmissionRecord, signal: AbortSignal) {
-    if (previous.type !== "input" || previous.requestId === undefined) {
-      throw new ConversationError("Expected an analysis input with a saved request ID.");
+  async resumeInterruptedAnalysis(previous: SubmissionRecord, signal: AbortSignal) {
+    if (
+      previous.type !== "input" ||
+      previous.conversationId !== this.conversation.id ||
+      previous.requestId === undefined ||
+      previous.status !== "unanswered" ||
+      previous.reason !== "aborted"
+    ) {
+      throw new ConversationError("Expected an interrupted analysis from this review.");
     }
 
     const analysis = createAnalysisContext(signal);
     await this.prepareAnalysisRuntime(analysis);
 
-    return submitConversation(this.conversation, this.resources.harness, this.state.input, analysis, previous.requestId);
+    return submitConversation(this.conversation, this.resources.harness, this.state.input, analysis, previous);
+  }
+
+  async retryAnalysis(previous: SubmissionRecord, signal: AbortSignal) {
+    if (
+      previous.type !== "input" ||
+      previous.conversationId !== this.conversation.id ||
+      previous.requestId === undefined ||
+      previous.status !== "unanswered" ||
+      previous.reason !== "model_error"
+    ) {
+      throw new RetryNotAllowedError("Expected a failed model request from this review.");
+    }
+
+    const analysis = createAnalysisContext(signal);
+    await this.prepareAnalysisRuntime(analysis);
+
+    return submitConversation(this.conversation, this.resources.harness, this.state.input, analysis, previous);
   }
 
   async waitForAnalysisSubmission(record: SubmissionRecord, signal: AbortSignal) {
@@ -200,7 +234,7 @@ export class ReviewConversation {
         analysis.throwIfCancelled();
       }
 
-      if (error instanceof ConversationError) {
+      if (error instanceof ConversationError || error instanceof OpenAILoginRequiredError || error instanceof SnapshotError) {
         throw error;
       }
 
@@ -215,6 +249,10 @@ export class ReviewConversation {
   private async prepareAnalysisRuntime(analysis: AnalysisContext) {
     const { registry, snapshotPath } = this.resources;
 
+    analysis.throwIfCancelled();
+    await ensureSnapshotAvailable(this.id);
+    analysis.throwIfCancelled();
+
     try {
       if (!this.modelAccess.current) {
         this.modelAccess.current = await getReviewModels(analysis.signal);
@@ -224,7 +262,7 @@ export class ReviewConversation {
     } catch (error) {
       analysis.throwIfCancelled();
 
-      if (error instanceof ConversationError) {
+      if (error instanceof ConversationError || error instanceof OpenAILoginRequiredError) {
         throw error;
       }
 
@@ -284,7 +322,7 @@ async function openConversationHarness(reviewId: ReviewId, mode: "create" | "res
     identity: { attribution: null, userAgent: { custom: "ReviewLab" } },
     settings: {
       stream: { timeoutMs: 60_000, maxRetries: 0, deferred: false },
-      retry: { enabled: true, maxRetries: 1, baseDelayMs: 1_000, maxAgentDelayMs: 5_000 },
+      retry: { enabled: true, maxRetries: 2, baseDelayMs: 1_000, maxAgentDelayMs: 5_000 },
       compaction: { enabled: true },
       afterFailedRun: "withdraw",
     },
@@ -364,7 +402,7 @@ async function openConversationHarness(reviewId: ReviewId, mode: "create" | "res
     await close();
 
     if (isChordError(error, "unavailable") && error.reason === "locked") {
-      throw new ConversationError(`Review ${reviewId} is already running.`);
+      throw new ReviewAlreadyRunningError(`Review ${reviewId} is already running.`);
     }
 
     if (mode === "resume" && error instanceof Error && "code" in error && error.code === "ENOENT") {
@@ -396,23 +434,15 @@ async function submitConversation(
   harness: Harness,
   input: ReviewInput,
   analysis: AnalysisContext,
-  previousRequestId?: string,
+  previous?: SubmissionRecord,
 ) {
   const { context } = analysis;
   analysis.throwIfCancelled();
 
-  const content = JSON.stringify({
-    pullRequest: {
-      title: input.pullRequest.title,
-      description: input.pullRequest.body,
-    },
-    files: input.files,
-  });
-
   let submissionInProgress = false;
 
   try {
-    const requestId = await conversation.commit(async (tx) => {
+    const { requestId, correctingReport } = await conversation.commit(async (tx) => {
       const state = await tx.doc(ReviewDoc, conversation.id);
 
       if (!state.input) {
@@ -423,9 +453,14 @@ async function submitConversation(
         throw new ConversationError("The repository snapshot is not ready for analysis.");
       }
 
-      if (previousRequestId !== undefined) {
-        if (state.stage !== "analyzing") {
-          throw new ConversationError("The review must be in the analyzing stage to retry analysis.");
+      if (previous !== undefined) {
+        if (
+          state.stage !== "analyzing" ||
+          state.requestId !== previous.requestId ||
+          state.report ||
+          getReportRejectionLimitEntryId(state) !== undefined
+        ) {
+          throw new RetryNotAllowedError("The saved review no longer allows this retry.");
         }
 
         state.requestId = `review-${conversation.id}:analysis:${randomUUID()}`;
@@ -436,21 +471,14 @@ async function submitConversation(
       state.stage = "analyzing";
       state.lastError = null;
 
-      return state.requestId;
+      return { requestId: state.requestId, correctingReport: state.rejectedReportResultIds.length > 0 };
     }, context);
 
+    const content = getAnalysisContent(input, previous, correctingReport);
     submissionInProgress = true;
     const submission = await conversation.submit({ type: "input", content, requestId }, context);
     const settled = await waitForAnalysisResult(conversation, harness, submission, context);
     submissionInProgress = false;
-
-    if (settled.status === "unanswered") {
-      if (settled.reason === "model_error" || settled.reason === "no_model") {
-        throw new ConversationError("OpenAI did not complete the request. Check OAuth login, model access, quota and connectivity. No model or API-key fallback was used.");
-      }
-
-      throw new ConversationError("The input was saved but ended without an answer.");
-    }
 
     return await readReport(conversation, harness, settled, context);
   } catch (error) {
@@ -472,13 +500,47 @@ async function submitConversation(
   }
 }
 
+function getAnalysisContent(input: ReviewInput, previous: SubmissionRecord | undefined, correctingReport: boolean) {
+  if (previous?.status === "unanswered" && previous.reason === "aborted" && previous.entry !== undefined) {
+    if (correctingReport) {
+      return "Continue the interrupted correction. Use the validation errors above and submit the complete corrected report.";
+    }
+
+    return "Continue the interrupted pull request review from the existing conversation and submit the complete report.";
+  }
+
+  return JSON.stringify({
+    pullRequest: {
+      title: input.pullRequest.title,
+      description: input.pullRequest.body,
+    },
+    files: input.files,
+  });
+}
+
 async function readReport(
   conversation: Conversation,
   harness: Harness,
   record: SubmissionRecord,
   context: Context,
 ) {
-  if (record.type !== "input" || record.status !== "done" || record.conversationId !== conversation.id) {
+  if (record.type !== "input" || record.conversationId !== conversation.id) {
+    throw new ConversationError("Expected an analysis input from this review.");
+  }
+
+  if (record.status === "unanswered") {
+    if (record.reason === "model_error") {
+      throw new ModelError("OpenAI did not complete the request. Check OAuth login, model access, quota and connectivity.");
+    }
+
+    if (record.reason === "no_model") {
+      throw new ConversationError("The configured model is unavailable.");
+    }
+
+    throw new ConversationError("The input was saved but ended without an answer.");
+  }
+
+  if (record.status !== "done") {
     throw new ConversationError("The saved submission does not contain a completed answer.");
   }
 
@@ -575,7 +637,7 @@ async function configureReviewTools(
   registry: Registry,
   input: ReviewInput,
   snapshotPath: string,
-  githubToken: string | undefined,
+  githubToken: string,
   context: Context,
 ) {
   const tools = [
