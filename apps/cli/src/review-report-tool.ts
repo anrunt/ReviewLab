@@ -106,7 +106,7 @@ async function validateReportFindings(report: ReviewReport, snapshotPath: string
     let content: string;
 
     try {
-      content = await readSnapshotFile(snapshotPath, filePath);
+      content = await readSnapshotFile(snapshotPath, filePath, signal);
     } catch (error) {
       if (error instanceof SnapshotFilePathError) {
         errors.push(`${finding}: ${error.message}`);

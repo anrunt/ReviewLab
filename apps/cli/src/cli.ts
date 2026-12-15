@@ -1,15 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { RequestError } from 'octokit';
 import { z } from 'zod';
-import { getMergeBaseSha, getPullRequest, getPullRequestFiles, MAX_FILES, ReviewInputLimitError } from './github.js';
-import { getAuthStatus, login, logout } from './auth.js';
+import { getAuthStatus, logout, LogoutSynchronizationError, OpenAILoginRequiredError } from './auth.js';
 import { ReviewConversation } from './conversation.js';
-import { reviewIdSchema, type ReviewId } from './review-paths.js';
+import { login } from './login.js';
+import { generateReviewId, reviewIdSchema, type ReviewId } from './review-paths.js';
 import type { ReviewReport } from './review-report.js';
-import { ReviewDoc, type ReviewInput } from './review-state.js';
-import { downloadSnapshot, removeSnapshot } from './snapshot.js';
+import type { ReviewResult, ReviewWarning } from './review-result.js';
+import { cleanupReviewSnapshot, prepareReviewSnapshot, runReview } from './run-review.js';
 
 let args: ReturnType<typeof parseArgs>;
 
@@ -114,6 +112,11 @@ if (positionals[0] === "auth") {
       : "Authentication command failed.";
 
     console.error(`Error: ${message}`);
+
+    if (error instanceof LogoutSynchronizationError) {
+      console.error("Run pnpm dev auth status to check saved credentials.");
+    }
+
     process.exit(1);
   }
 
@@ -134,7 +137,8 @@ if (positionals[0] === "resume") {
   }
 
   try {
-    const review = await ReviewConversation.open(reviewId.data);
+    const githubToken = process.env.GITHUB_TOKEN;
+    const review = await ReviewConversation.open(reviewId.data, githubToken);
 
     try {
       let report: ReviewReport;
@@ -143,13 +147,12 @@ if (positionals[0] === "resume") {
         let submission = await review.findAnalysisSubmission();
 
         if (submission?.status === "queued" || submission?.status === "placed") {
-          const settled = await review.waitForAnalysisSubmission(submission);
+          using cancellation = createReviewCancellation();
+          submission = await review.waitForAnalysisSubmission(submission, cancellation.signal);
 
-          if (settled.status === "unanswered") {
+          if (submission.status === "unanswered") {
             throw new Error("The resumed analysis ended without an answer.");
           }
-
-          submission = settled;
         }
 
         if (submission?.status === "done") {
@@ -159,14 +162,14 @@ if (positionals[0] === "resume") {
             throw new Error("The saved analysis ended without an answer and cannot be retried.");
           }
 
-          report = await review.retryAnalysis(submission);
+          using cancellation = createReviewCancellation();
+          report = await review.retryAnalysis(submission, cancellation.signal);
         } else {
-          report = await review.startAnalysis();
+          using cancellation = createReviewCancellation();
+          report = await review.startAnalysis(cancellation.signal);
         }
       } else {
         if (review.state.stage === "preparing_snapshot") {
-          const githubToken = process.env.GITHUB_TOKEN;
-
           if (!githubToken || githubToken.trim().length === 0) {
             throw new Error("Missing GITHUB_TOKEN.");
           }
@@ -174,17 +177,22 @@ if (positionals[0] === "resume") {
           await prepareReviewSnapshot(review, githubToken);
         }
 
-        report = await review.startAnalysis();
+        using cancellation = createReviewCancellation();
+        report = await review.startAnalysis(cancellation.signal);
       }
 
-      await finishReview(review.id, report);
+      const warning = await cleanupReviewSnapshot(review.id);
+
+      if (warning) {
+        printReviewWarning(warning, review.id);
+      }
+
+      await writeReviewReport(report);
     } finally {
       await review.close();
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Failed to open saved review.";
-
-    console.error(`Error: ${message}`);
+    printReviewError(error, "Failed to open saved review.");
     process.exitCode = 1;
   }
 
@@ -270,112 +278,6 @@ if (!githubToken || githubToken.trim().length === 0) {
   process.exit(1);
 }
 
-let pullRequest: Awaited<ReturnType<typeof getPullRequest>>;
-
-let pullRequestAfter: Awaited<ReturnType<typeof getPullRequest>>;
-
-let files: Awaited<ReturnType<typeof getPullRequestFiles>>;
-
-try {
-  pullRequest = await getPullRequest({
-    token: githubToken,
-    owner,
-    repo,
-    prNumber,
-  });
-
-  if (pullRequest.changed_files > MAX_FILES) {
-    console.error(`Pull request exceeds the file limit: ${pullRequest.changed_files} files, maximum ${MAX_FILES}. Review aborted.`);
-    process.exit(1);
-  }
-
-  files = await getPullRequestFiles({
-    token: githubToken,
-    owner,
-    repo,
-    pullRequest,
-  });
-
-  pullRequestAfter = await getPullRequest({
-    token: githubToken,
-    owner,
-    repo,
-    prNumber,
-  });
-} catch (error) {
-  if (error instanceof RequestError) {
-    const headers = error.response?.headers;
-
-    const isRateLimit = error.status === 429 || (
-      error.status === 403 && (
-        headers?.['x-ratelimit-remaining'] === '0' ||
-        headers?.['retry-after'] !== undefined ||
-        error.message.toLowerCase().includes('rate limit')
-      )
-    );
-
-    if (!error.response|| error.status === 0) {
-      console.error("Failed to connect to GitHub. Check your connection and try again.");
-    } else if (isRateLimit) {
-      console.error("GitHub API rate limit exceeded. Try again later.");
-    } else if (error.status === 401) {
-      console.error("GitHub authentication failed. Check GITHUB_TOKEN.");
-    } else if (error.status === 403) {
-      console.error("GitHub denied access. Check token permissions and repository access.");
-    } else if (error.status === 404) {
-      console.error("Pull request not found or inaccessible. Check the URL and repository access.");
-    } else if (error.status >= 500 && error.status <= 599) {
-      console.error("GitHub API is temporarily unavailable. Try again later.");
-    } else {
-      console.error(`GitHub API request failed (HTTP ${error.status}).`);
-    }
-  } else if (error instanceof z.ZodError) {
-    const invalidFields = error.issues.map((issue) => issue.path.join('.'));
-    console.error(`Invalid pull request data received from GitHub. Check fields: ${invalidFields.join(', ')}.`);
-  } else if (error instanceof ReviewInputLimitError) {
-    console.error(error.message);
-  } else {
-    console.error("Failed to fetch pull request data.");
-  }
-
-  process.exit(1);
-}
-
-if (
-  pullRequest.base.sha !== pullRequestAfter.base.sha ||
-  pullRequest.head.sha !== pullRequestAfter.head.sha
-) {
-  console.error("Pull request changed while fetching data. Run review again.");
-  process.exit(1);
-}
-
-if (files.length !== pullRequestAfter.changed_files) {
-  console.error(`Incomplete pull request file list: expected ${pullRequestAfter.changed_files} files, received ${files.length}. Review aborted.`);
-
-  if (pullRequestAfter.changed_files > 3000) {
-    console.error("GitHub's pull request files endpoint returns at most 3000 files, even with pagination.");
-  }
-
-  process.exit(1);
-}
-
-const filesWithoutPatch = files.filter((file) => !file.patch?.trim());
-
-const filesWithPatchCount = files.length - filesWithoutPatch.length;
-
-if (filesWithPatchCount === 0) {
-  console.error("No text patches are available for review. Review aborted.");
-  process.exit(1);
-}
-
-if (filesWithoutPatch.length > 0) {
-  console.warn(`Warning: Review input is partial: ${filesWithPatchCount} of ${files.length} files have non-empty text patches. The following files have no text patch and their changes cannot be analyzed from the fetched data:`);
-
-  for (const file of filesWithoutPatch) {
-    console.warn(`- ${file.filename}`);
-  }
-}
-
 let systemPrompt: string;
 
 try {
@@ -385,72 +287,90 @@ try {
   process.exit(1);
 }
 
-let mergeBaseSha: string;
+const reviewId = generateReviewId();
 
-try {
-  mergeBaseSha = await getMergeBaseSha({
-    token: githubToken,
+console.error(`Review ID: ${reviewId}`);
+
+let result: ReviewResult;
+
+{
+  using cancellation = createReviewCancellation();
+
+  result = await runReview({
+    reviewId,
     owner,
     repo,
-    baseSha: pullRequest.base.sha,
-    headSha: pullRequest.head.sha,
+    prNumber,
+    githubToken,
+    systemPrompt,
+    signal: cancellation.signal,
   });
-} catch {
-  console.error("Failed to determine the merge base for the pull request. Check GitHub access and try again.");
-  process.exit(1);
 }
 
-const reviewInput: ReviewInput = {
-  owner,
-  repo,
-  pullRequest,
-  mergeBaseSha,
-  files,
-  systemPrompt,
-};
+switch (result.status) {
+  case "completed":
+    for (const warning of result.warnings) {
+      printReviewWarning(warning, result.reviewId);
+    }
 
-let review: ReviewConversation | undefined;
-
-try {
-  review = await ReviewConversation.create(reviewInput);
-
-  console.error(`Review ID: ${review.id}`);
-
-  await prepareReviewSnapshot(review, githubToken);
-
-  const report = await review.startAnalysis();
-
-  await finishReview(review.id, report);
-} catch (error) {
-  const message = error instanceof Error
-    ? error.message
-    : "Failed to run review conversation.";
-
-  console.error(`Error: ${message}`);
-  process.exitCode = 1;
-} finally {
-  if (review) {
     try {
-      await review.close();
-    } catch (error) {
-      const message = error instanceof Error
-        ? error.message
-        : "Failed to close the prepared conversation.";
-
-      console.error(`Error: ${message}`);
+      await writeReviewReport(result.report);
+    } catch {
+      console.error(`Failed to print the saved report. Run pnpm dev resume ${result.reviewId} to print it again.`);
       process.exitCode = 1;
     }
+
+    break;
+
+  case "interrupted":
+    console.error(result.message);
+    process.exitCode = 1;
+    break;
+
+  case "failed":
+    console.error(`Error: ${result.error.message}`);
+
+    if (result.error.code === "OPENAI_LOGIN_REQUIRED") {
+      console.error("Run pnpm dev auth login and select OpenAI.");
+    } else if (result.error.code === "GITHUB_UNAUTHORIZED") {
+      console.error("Check GITHUB_TOKEN.");
+    }
+
+    process.exitCode = 1;
+    break;
+}
+
+function printReviewWarning(warning: ReviewWarning, reviewId: ReviewId) {
+  console.warn(`Warning: ${warning.message}`);
+
+  if (warning.code === "SNAPSHOT_CLEANUP_FAILED") {
+    console.warn(`Run pnpm dev resume ${reviewId} to retry cleanup.`);
   }
 }
 
-async function finishReview(reviewId: ReviewId, report: ReviewReport) {
-  try {
-    await removeSnapshot(reviewId);
-  } catch {
-    console.error(`Warning: Could not remove the review snapshot. Run pnpm dev resume ${reviewId} to retry cleanup.`);
-  }
+function printReviewError(error: unknown, fallback: string) {
+  const message = error instanceof Error ? error.message : fallback;
+  console.error(`Error: ${message}`);
 
-  await writeReviewReport(report);
+  if (error instanceof OpenAILoginRequiredError) {
+    console.error("Run pnpm dev auth login and select OpenAI.");
+  }
+}
+
+function createReviewCancellation() {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+
+  process.on("SIGINT", cancel);
+  process.on("SIGTERM", cancel);
+
+  return {
+    signal: controller.signal,
+    [Symbol.dispose]() {
+      process.off("SIGINT", cancel);
+      process.off("SIGTERM", cancel);
+    },
+  };
 }
 
 function writeReviewReport(report: ReviewReport) {
@@ -465,35 +385,4 @@ function writeReviewReport(report: ReviewReport) {
       resolve();
     });
   });
-}
-
-async function prepareReviewSnapshot(review: ReviewConversation, githubToken: string) {
-  const { conversation, state: { input } } = review;
-  let snapshotError: string | null = null;
-
-  try {
-    await downloadSnapshot(review.id, input.owner, input.repo, input.pullRequest.head.sha, githubToken);
-  } catch {
-    snapshotError = "Failed to prepare the repository snapshot. Check GitHub access, connectivity, application data directory permissions and available disk space.";
-  }
-
-  try {
-    await conversation.commit(async (tx) => {
-      const state = await tx.doc(ReviewDoc, conversation.id);
-
-      if (snapshotError === null) {
-        state.stage = "snapshot_ready";
-      } else {
-        state.stage = "preparing_snapshot";
-      }
-
-      state.lastError = snapshotError;
-    }, BACKGROUND_CONTEXT);
-  } catch {
-    throw new Error("Failed to save the snapshot preparation status. Keep the review data for recovery.");
-  }
-
-  if (snapshotError !== null) {
-    throw new Error(snapshotError);
-  }
 }

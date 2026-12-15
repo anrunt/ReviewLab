@@ -1,18 +1,12 @@
 import { mkdir, rm } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { Octokit } from "octokit";
 import { extract } from "tar";
+import { createGitHubClient } from "./github.js";
 import { getReviewPaths, type ReviewId } from "./review-paths.js";
 
-export async function downloadSnapshot(reviewId: ReviewId, owner: string, repo: string, head_sha: string, token: string) {
-  const octokit = new Octokit({
-    auth: token,
-    throttle: {
-      onRateLimit: () => false,
-      onSecondaryRateLimit: () => false,
-    },
-  });
+export async function downloadSnapshot(reviewId: ReviewId, owner: string, repo: string, head_sha: string, token: string, signal?: AbortSignal) {
+  const octokit = createGitHubClient(token, signal);
 
   const { snapshotPath } = getReviewPaths(reviewId);
 
@@ -39,6 +33,7 @@ export async function downloadSnapshot(reviewId: ReviewId, owner: string, repo: 
       strict: true,
       preserveOwner: false,
     }),
+    { signal },
   );
 
   return snapshotPath;

@@ -8,6 +8,9 @@
 - Before proposing or implementing a new mechanism, check whether the project's existing libraries already provide it. Prefer their built-in capabilities over custom solutions, and explain any gaps before suggesting additional work.
 - When talking about some code, show relevant code snippets in chat, not just line numbers.
 - Use established terms. When introducing a new term, explain what it means in context the first time you use it.
+- Treat my suggestions as hypotheses unless explicitly stated as requirements. Challenge them when evidence warrants it.
+- Consider whether the problem needs solving now. Weigh MVP scope, maintenance cost, and doing nothing.
+- When delegated a whole task, present one plan. Once approved, execute it independently. Ask again only for scope changes or significant unresolved decisions.
 
 ## Agent skills
 

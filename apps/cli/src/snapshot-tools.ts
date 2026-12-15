@@ -50,7 +50,7 @@ export function createSnapshotReadTool(snapshotPath: string) {
     execute: async ({ filePath, range }, _api, context) => {
       const content = range
         ? await readSnapshotRange(snapshotPath, filePath, range, context.abortSignal)
-        : await readSnapshotFile(snapshotPath, filePath);
+        : await readSnapshotFile(snapshotPath, filePath, context.abortSignal);
 
       return {
         output: [{ type: "text", text: content }],
@@ -90,8 +90,8 @@ export function createSnapshotSearchTool(snapshotPath: string) {
         description: "Literal text to search for. Must be a single line, not a regular expression.",
       }),
     }),
-    execute: async ({ searchText }) => {
-      const result = await searchSnapshotText(snapshotPath, searchText);
+    execute: async ({ searchText }, _api, context) => {
+      const result = await searchSnapshotText(snapshotPath, searchText, context.abortSignal);
 
       return {
         output: [{ type: "text", text: JSON.stringify(result) }],
@@ -100,7 +100,10 @@ export function createSnapshotSearchTool(snapshotPath: string) {
   });
 }
 
-export function createMergeBaseReadTool(input: Pick<ReviewInput, "owner" | "repo" | "mergeBaseSha">) {
+export function createMergeBaseReadTool(
+  input: Pick<ReviewInput, "owner" | "repo" | "mergeBaseSha">,
+  githubToken: string | undefined,
+) {
   return defineTool({
     name: "read_merge_base_file",
     description: "Read the complete UTF-8 text of one file at the review's merge base. Use this when you need to inspect the previous version of a file. For a renamed file, use its old path. Files added by the PR may be absent at the merge base.",
@@ -116,14 +119,12 @@ export function createMergeBaseReadTool(input: Pick<ReviewInput, "owner" | "repo
       maxLines: MAX_REPOSITORY_FILE_BYTES + 1,
     },
     execute: async ({ filePath }, _api, context) => {
-      const token = process.env.GITHUB_TOKEN;
-
-      if (!token?.trim()) {
-        throw new Error("Missing GITHUB_TOKEN. Historical file contents are unavailable.");
+      if (!githubToken?.trim()) {
+        throw new Error("Missing GitHub token. Historical file contents are unavailable.");
       }
 
       const text = await getRepositoryFileText({
-        token,
+        token: githubToken,
         owner: input.owner,
         repo: input.repo,
         filePath,
@@ -136,11 +137,10 @@ export function createMergeBaseReadTool(input: Pick<ReviewInput, "owner" | "repo
   });
 }
 
-export async function readSnapshotFile(snapshotPath: string, filePath: string) {
+export async function readSnapshotFile(snapshotPath: string, filePath: string, signal: AbortSignal | undefined) {
   const validatedFilePath = await validateSnapshotFilePath(snapshotPath, filePath);
-  const content = await readFile(validatedFilePath, "utf8");
 
-  return content;
+  return readFile(validatedFilePath, { encoding: "utf8", signal });
 }
 
 export async function listSnapshotFiles(snapshotPath: string) {
@@ -191,7 +191,7 @@ export async function listSnapshotFiles(snapshotPath: string) {
   return files;
 }
 
-export async function searchSnapshotText(snapshotPath: string, searchText: string) {
+export async function searchSnapshotText(snapshotPath: string, searchText: string, signal: AbortSignal | undefined) {
   if (searchText.length === 0) {
     throw new Error("Search text must not be empty.");
   }
@@ -220,6 +220,7 @@ export async function searchSnapshotText(snapshotPath: string, searchText: strin
     const child = spawn(rgPath, args, {
       cwd: realSnapshotPath,
       shell: false,
+      signal,
       stdio: ["ignore", "pipe", "pipe"],
     });
 
@@ -239,15 +240,15 @@ export async function searchSnapshotText(snapshotPath: string, searchText: strin
 
     child.once("error", reject);
 
-    child.once("close", (code, signal) => {
+    child.once("close", (code, exitSignal) => {
       if (code === 0 || code === 1) {
         resolve(stdout);
 
         return;
       }
 
-      if (signal) {
-        reject(new Error(`Ripgrep was terminated by signal ${signal}.`));
+      if (exitSignal) {
+        reject(new Error(`Ripgrep was terminated by signal ${exitSignal}.`));
 
         return;
       }

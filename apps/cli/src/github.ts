@@ -7,7 +7,7 @@ export const MAX_REPOSITORY_FILE_BYTES = 1024 * 1024;
 
 const MAX_INPUT_BYTES = 512 * 1024;
 
-export class ReviewInputLimitError extends Error {}
+export class ReviewInputError extends Error {}
 
 const repositorySchema = z.object({
   owner: z.object({
@@ -65,19 +65,15 @@ export async function getPullRequest({
   owner,
   repo,
   prNumber,
+  signal,
 }: {
   token: string;
   owner: string;
   repo: string;
   prNumber: number;
+  signal: AbortSignal;
 }) {
-  const octokit = new Octokit({
-    auth: token,
-    throttle: {
-      onRateLimit: () => false,
-      onSecondaryRateLimit: () => false,
-    },
-  });
+  const octokit = createGitHubClient(token, signal);
 
   const response = await octokit.rest.pulls.get({
     owner,
@@ -94,20 +90,16 @@ export async function getMergeBaseSha({
   repo,
   baseSha,
   headSha,
+  signal,
 }: {
   token: string;
   owner: string;
   repo: string;
   baseSha: string;
   headSha: string;
+  signal: AbortSignal;
 }) {
-  const octokit = new Octokit({
-    auth: token,
-    throttle: {
-      onRateLimit: () => false,
-      onSecondaryRateLimit: () => false,
-    },
-  });
+  const octokit = createGitHubClient(token, signal);
 
   const response = await octokit.rest.repos.compareCommitsWithBasehead({
     owner,
@@ -148,13 +140,7 @@ export async function getRepositoryFileText({
     throw new Error('A commit SHA is required to read a repository file.');
   }
 
-  const octokit = new Octokit({
-    auth: token,
-    throttle: {
-      onRateLimit: () => false,
-      onSecondaryRateLimit: () => false,
-    },
-  });
+  const octokit = createGitHubClient(token, signal);
 
   let responseData: unknown;
 
@@ -164,7 +150,6 @@ export async function getRepositoryFileText({
       repo,
       path: filePath,
       ref,
-      request: { signal },
     });
 
     responseData = response.data;
@@ -208,25 +193,21 @@ export async function getPullRequestFiles({
   owner,
   repo,
   pullRequest,
+  signal,
 }: {
   token: string;
   owner: string;
   repo: string;
   pullRequest: z.infer<typeof pullRequestSchema>;
+  signal: AbortSignal;
 }) {
-  const octokit = new Octokit({
-    auth: token,
-    throttle: {
-      onRateLimit: () => false,
-      onSecondaryRateLimit: () => false,
-    },
-  });
+  const octokit = createGitHubClient(token, signal);
 
   const files: z.infer<typeof pullRequestFileSchema>[] = [];
   const initialInputBytes = Buffer.byteLength(JSON.stringify({ pullRequest, files }), 'utf8');
 
   if (initialInputBytes > MAX_INPUT_BYTES) {
-    throw new ReviewInputLimitError(`Review input exceeds the size limit: ${initialInputBytes} bytes, maximum ${MAX_INPUT_BYTES} bytes (512 KiB). Review aborted.`);
+    throw new ReviewInputError(`Review input exceeds the size limit: ${initialInputBytes} bytes, maximum ${MAX_INPUT_BYTES} bytes (512 KiB). Review aborted.`);
   }
 
   const pages = octokit.paginate.iterator(
@@ -244,7 +225,7 @@ export async function getPullRequestFiles({
     const fileCount = files.length + pageFiles.length;
 
     if (fileCount > MAX_FILES) {
-      throw new ReviewInputLimitError(`Pull request exceeds the file limit: ${fileCount} files received, maximum ${MAX_FILES}. Review aborted.`);
+      throw new ReviewInputError(`Pull request exceeds the file limit: ${fileCount} files received, maximum ${MAX_FILES}. Review aborted.`);
     }
 
     const inputBytes = Buffer.byteLength(JSON.stringify({
@@ -253,11 +234,22 @@ export async function getPullRequestFiles({
     }), 'utf8');
 
     if (inputBytes > MAX_INPUT_BYTES) {
-      throw new ReviewInputLimitError(`Review input exceeds the size limit: ${inputBytes} bytes, maximum ${MAX_INPUT_BYTES} bytes (512 KiB). Review aborted.`);
+      throw new ReviewInputError(`Review input exceeds the size limit: ${inputBytes} bytes, maximum ${MAX_INPUT_BYTES} bytes (512 KiB). Review aborted.`);
     }
 
     files.push(...pageFiles);
   }
 
   return files;
+}
+
+export function createGitHubClient(token: string, signal?: AbortSignal) {
+  return new Octokit({
+    auth: token,
+    request: { signal },
+    throttle: {
+      onRateLimit: () => false,
+      onSecondaryRateLimit: () => false,
+    },
+  });
 }

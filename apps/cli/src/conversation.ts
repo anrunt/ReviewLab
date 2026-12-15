@@ -23,7 +23,7 @@ import {
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { getConversationModelRuntime } from "./auth.js";
 import { createReviewHooks } from "./review-hooks.js";
-import { getReviewPaths, reviewIdSchema, type ReviewId } from "./review-paths.js";
+import { getReviewPaths, type ReviewId } from "./review-paths.js";
 import { createSubmitReviewReportTool, isReportRejectionCode } from "./review-report-tool.js";
 import { ReviewDoc, type ReviewInput, type ReviewState } from "./review-state.js";
 import { createMergeBaseReadTool, createSnapshotListTool, createSnapshotReadTool, createSnapshotSearchTool } from "./snapshot-tools.js";
@@ -34,9 +34,13 @@ const CONVERSATION_TIMEOUT_MS = 150_000;
 
 const REPORT_REJECTION_LIMIT = 2;
 
-class ConversationError extends Error {}
+export class ConversationError extends Error {}
+
+export class ConversationInterruptedError extends ConversationError {}
 
 class ReportRejectionLimitError extends ConversationError {}
+
+type AnalysisContext = ReturnType<typeof createAnalysisContext>;
 
 export class ReviewConversation {
   private constructor(
@@ -45,11 +49,11 @@ export class ReviewConversation {
     readonly state: Readonly<ReviewState> & { readonly input: ReviewInput },
     private readonly resources: Awaited<ReturnType<typeof openConversationHarness>>,
     private readonly modelAccess: { current?: Models },
+    private readonly githubToken: string | undefined,
   ) {}
 
-  static async create(input: ReviewInput) {
-    const models = await getReviewModels();
-    const reviewId = reviewIdSchema.parse(randomUUID());
+  static async create(reviewId: ReviewId, input: ReviewInput, githubToken: string, signal: AbortSignal) {
+    const models = await getReviewModels(signal);
     const resources = await openConversationHarness(reviewId, "create", models);
     const { harness, context } = resources;
 
@@ -65,7 +69,7 @@ export class ReviewConversation {
 
       const state = await readReviewState(conversation, harness, context);
 
-      return new ReviewConversation(reviewId, conversation, state, resources, { current: models });
+      return new ReviewConversation(reviewId, conversation, state, resources, { current: models }, githubToken);
     } catch (error) {
       await resources.close();
 
@@ -77,7 +81,7 @@ export class ReviewConversation {
     }
   }
 
-  static async open(reviewId: ReviewId) {
+  static async open(reviewId: ReviewId, githubToken?: string) {
     const emptyModels = createModels();
     const modelAccess: { current?: Models } = {};
     const resources = await openConversationHarness(reviewId, "resume", () => modelAccess.current ?? emptyModels);
@@ -92,7 +96,7 @@ export class ReviewConversation {
 
       const state = await readReviewState(conversation, harness, context);
 
-      return new ReviewConversation(reviewId, conversation, state, resources, modelAccess);
+      return new ReviewConversation(reviewId, conversation, state, resources, modelAccess, githubToken);
     } catch (error) {
       await resources.close();
 
@@ -146,27 +150,25 @@ export class ReviewConversation {
     }
   }
 
-  async startAnalysis() {
-    const analysisContext = withAbortSignal(AbortSignal.timeout(CONVERSATION_TIMEOUT_MS), BACKGROUND_CONTEXT);
+  async startAnalysis(signal: AbortSignal) {
+    const analysis = createAnalysisContext(signal);
+    await this.prepareAnalysisRuntime(analysis);
 
-    await this.prepareAnalysisRuntime(analysisContext);
-
-    return submitConversation(this.conversation, this.resources.harness, this.state.input);
+    return submitConversation(this.conversation, this.resources.harness, this.state.input, analysis);
   }
 
-  async retryAnalysis(previous: SubmissionRecord) {
+  async retryAnalysis(previous: SubmissionRecord, signal: AbortSignal) {
     if (previous.type !== "input" || previous.requestId === undefined) {
       throw new ConversationError("Expected an analysis input with a saved request ID.");
     }
 
-    const context = withAbortSignal(AbortSignal.timeout(CONVERSATION_TIMEOUT_MS), BACKGROUND_CONTEXT);
+    const analysis = createAnalysisContext(signal);
+    await this.prepareAnalysisRuntime(analysis);
 
-    await this.prepareAnalysisRuntime(context);
-
-    return submitConversation(this.conversation, this.resources.harness, this.state.input, previous.requestId);
+    return submitConversation(this.conversation, this.resources.harness, this.state.input, analysis, previous.requestId);
   }
 
-  async waitForAnalysisSubmission(record: SubmissionRecord) {
+  async waitForAnalysisSubmission(record: SubmissionRecord, signal: AbortSignal) {
     if (
       record.type !== "input" ||
       record.conversationId !== this.conversation.id ||
@@ -175,40 +177,27 @@ export class ReviewConversation {
       throw new ConversationError("Expected a pending analysis submission for this review.");
     }
 
-    const controller = new AbortController();
-    let timedOut = false;
-
-    const timeout = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, CONVERSATION_TIMEOUT_MS);
-
-    const cancel = () => controller.abort();
-    process.on("SIGINT", cancel);
-    process.on("SIGTERM", cancel);
-    const context = withAbortSignal(controller.signal, BACKGROUND_CONTEXT);
+    const analysis = createAnalysisContext(signal);
 
     try {
-      const submission = await this.resources.harness.submission(record.id, context);
+      analysis.throwIfCancelled();
+      const submission = await this.resources.harness.submission(record.id, analysis.context);
 
       if (!submission) {
         throw new ConversationError("The saved analysis submission was not found.");
       }
 
-      await this.prepareAnalysisRuntime(context);
+      await this.prepareAnalysisRuntime(analysis);
 
-      return await waitForAnalysisResult(this.conversation, this.resources.harness, submission, context);
+      return await waitForAnalysisResult(this.conversation, this.resources.harness, submission, analysis.context);
     } catch (error) {
       if (error instanceof ReportRejectionLimitError) {
         throw error;
       }
 
-      if (timedOut) {
-        throw new ConversationError(`Waiting for the analysis exceeded its ${CONVERSATION_TIMEOUT_MS / 1000}-second time limit.`);
-      }
-
-      if (controller.signal.aborted) {
-        throw new ConversationError("Waiting for the analysis was cancelled.");
+      if (analysis.signal.aborted) {
+        await stopActiveConversation(this.conversation);
+        analysis.throwIfCancelled();
       }
 
       if (error instanceof ConversationError) {
@@ -216,10 +205,6 @@ export class ReviewConversation {
       }
 
       throw new ConversationError("Failed to wait for the saved analysis submission.");
-    } finally {
-      clearTimeout(timeout);
-      process.off("SIGINT", cancel);
-      process.off("SIGTERM", cancel);
     }
   }
 
@@ -227,16 +212,18 @@ export class ReviewConversation {
     return this.resources.close();
   }
 
-  private async prepareAnalysisRuntime(context: Context) {
+  private async prepareAnalysisRuntime(analysis: AnalysisContext) {
     const { registry, snapshotPath } = this.resources;
 
     try {
       if (!this.modelAccess.current) {
-        this.modelAccess.current = await getReviewModels();
+        this.modelAccess.current = await getReviewModels(analysis.signal);
       }
 
-      await configureReviewTools(this.conversation, registry, this.state.input, snapshotPath, context);
+      await configureReviewTools(this.conversation, registry, this.state.input, snapshotPath, this.githubToken, analysis.context);
     } catch (error) {
+      analysis.throwIfCancelled();
+
       if (error instanceof ConversationError) {
         throw error;
       }
@@ -246,8 +233,38 @@ export class ReviewConversation {
   }
 }
 
-async function getReviewModels() {
-  const models = await getConversationModelRuntime();
+function createAnalysisContext(externalSignal: AbortSignal) {
+  const timeout = AbortSignal.timeout(CONVERSATION_TIMEOUT_MS);
+  const signal = AbortSignal.any([externalSignal, timeout]);
+  const context = withAbortSignal(signal, BACKGROUND_CONTEXT);
+
+  function throwIfCancelled() {
+    if (!signal.aborted) {
+      return;
+    }
+
+    if (timeout.aborted && signal.reason === timeout.reason) {
+      throw new ConversationError(`Conversation exceeded its ${CONVERSATION_TIMEOUT_MS / 1000}-second time limit.`);
+    }
+
+    throw new ConversationInterruptedError("Conversation cancelled.");
+  }
+
+  return { context, signal, throwIfCancelled };
+}
+
+async function stopActiveConversation(conversation: Conversation) {
+  const stopContext = withAbortSignal(AbortSignal.timeout(10_000), BACKGROUND_CONTEXT);
+
+  try {
+    await conversation.abort(stopContext);
+  } catch {
+    throw new ConversationError("Could not confirm that the conversation stopped. Storage will be closed; unfinished work may remain for explicit recovery.");
+  }
+}
+
+async function getReviewModels(signal: AbortSignal) {
+  const models = await getConversationModelRuntime(signal);
 
   if (!models.getModel(MODEL.provider, MODEL.modelId)) {
     throw new ConversationError("openai/gpt-6.1-sol is not in the installed model catalog. No alternative model will be selected.");
@@ -374,7 +391,16 @@ async function readReviewState(conversation: Conversation, harness: Harness, con
   return { ...state, input };
 }
 
-async function submitConversation(conversation: Conversation, harness: Harness, input: ReviewInput, previousRequestId?: string) {
+async function submitConversation(
+  conversation: Conversation,
+  harness: Harness,
+  input: ReviewInput,
+  analysis: AnalysisContext,
+  previousRequestId?: string,
+) {
+  const { context } = analysis;
+  analysis.throwIfCancelled();
+
   const content = JSON.stringify({
     pullRequest: {
       title: input.pullRequest.title,
@@ -383,19 +409,7 @@ async function submitConversation(conversation: Conversation, harness: Harness, 
     files: input.files,
   });
 
-  const controller = new AbortController();
-  let timedOut = false;
   let submissionInProgress = false;
-
-  const timeout = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, CONVERSATION_TIMEOUT_MS);
-
-  const cancel = () => controller.abort();
-  process.on("SIGINT", cancel);
-  process.on("SIGTERM", cancel);
-  const context = withAbortSignal(controller.signal, BACKGROUND_CONTEXT);
 
   try {
     const requestId = await conversation.commit(async (tx) => {
@@ -445,26 +459,16 @@ async function submitConversation(conversation: Conversation, harness: Harness, 
     }
 
     if (submissionInProgress) {
-      try {
-        await conversation.abort(withAbortSignal(AbortSignal.timeout(10_000), BACKGROUND_CONTEXT));
-      } catch {
-        throw new ConversationError("Could not confirm that the conversation stopped. Storage will be closed; unfinished work may remain for explicit recovery.");
-      }
+      await stopActiveConversation(conversation);
     }
 
-    if (controller.signal.aborted) {
-      throw new ConversationError(timedOut ? "Conversation exceeded its 150-second time limit." : "Conversation cancelled.");
-    }
+    analysis.throwIfCancelled();
 
     if (error instanceof ConversationError) {
       throw error;
     }
 
     throw new ConversationError("Failed to run or read the conversation. Check the application data directory, permissions and available disk space.");
-  } finally {
-    clearTimeout(timeout);
-    process.off("SIGINT", cancel);
-    process.off("SIGTERM", cancel);
   }
 }
 
@@ -566,12 +570,19 @@ async function readReportRejectionError(conversation: Conversation, entryId: Ent
   return new ReportRejectionLimitError(detail ? `${message}\n${detail}` : message);
 }
 
-async function configureReviewTools(conversation: Conversation, registry: Registry, input: ReviewInput, snapshotPath: string, context: Context) {
+async function configureReviewTools(
+  conversation: Conversation,
+  registry: Registry,
+  input: ReviewInput,
+  snapshotPath: string,
+  githubToken: string | undefined,
+  context: Context,
+) {
   const tools = [
     createSnapshotReadTool(snapshotPath),
     createSnapshotListTool(snapshotPath),
     createSnapshotSearchTool(snapshotPath),
-    createMergeBaseReadTool(input),
+    createMergeBaseReadTool(input, githubToken),
     createSubmitReviewReportTool(snapshotPath),
   ];
 
