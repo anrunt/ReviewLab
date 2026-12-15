@@ -3,6 +3,7 @@ import { z } from "zod";
 import { ReviewConversation } from "./conversation.js";
 import { getMergeBaseSha, getPullRequest, getPullRequestFiles, MAX_FILES, ReviewInputError } from "./github.js";
 import { closeReview, completeReview, getReviewFailure, prepareReviewSnapshot, validateReviewOptions, type ReviewOptions } from "./review-lifecycle.js";
+import { ReviewPatchExecutionError } from "./review-patch.js";
 import type { ReviewError, ReviewResult } from "./review-result.js";
 import type { ReviewInput } from "./review-state.js";
 
@@ -77,7 +78,7 @@ async function prepareReviewInput(options: RunReviewOptions): Promise<ReviewInpu
   }
 
   if (!files.some((file) => file.patch?.trim())) {
-    throw new ReviewInputError("No text patches are available for review. Review aborted.");
+    throw new ReviewInputError("No reviewable changes are available in the pull request diff. Review aborted.");
   }
 
   const mergeBaseSha = await getMergeBaseSha({
@@ -93,6 +94,10 @@ async function prepareReviewInput(options: RunReviewOptions): Promise<ReviewInpu
 }
 
 function getInputError(error: unknown): ReviewError {
+  if (error instanceof ReviewPatchExecutionError) {
+    return { code: "INVALID_REVIEW_INPUT", message: "Could not read the pull request diff with Git. Check that Git is installed and available on PATH." };
+  }
+
   if (error instanceof ReviewInputError) {
     return { code: "INVALID_REVIEW_INPUT", message: error.message };
   }

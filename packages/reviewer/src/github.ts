@@ -1,5 +1,6 @@
 import { Octokit, RequestError } from 'octokit';
 import { z } from 'zod';
+import { getFilePatches } from './review-patch.js';
 
 export const MAX_FILES = 200;
 
@@ -48,17 +49,18 @@ const pullRequestSchema = z.object({
 });
 
 const pullRequestFileSchema = z.object({
-  sha: shaSchema,
+  sha: shaSchema.nullable(),
   filename: z.string().min(1),
   status: z.enum(['added', 'removed', 'modified', 'renamed', 'copied', 'changed', 'unchanged']),
   previous_filename: z.string().min(1).optional(),
-  patch: z.string().optional(),
   additions: z.number().int().nonnegative(),
   deletions: z.number().int().nonnegative(),
   changes: z.number().int().nonnegative(),
 });
 
 const pullRequestFilesSchema = z.array(pullRequestFileSchema);
+
+type PullRequestFile = z.infer<typeof pullRequestFileSchema> & { patch?: string };
 
 export async function getPullRequest({
   token,
@@ -203,12 +205,8 @@ export async function getPullRequestFiles({
 }) {
   const octokit = createGitHubClient(token, signal);
 
-  const files: z.infer<typeof pullRequestFileSchema>[] = [];
-  const initialInputBytes = Buffer.byteLength(JSON.stringify({ pullRequest, files }), 'utf8');
-
-  if (initialInputBytes > MAX_INPUT_BYTES) {
-    throw new ReviewInputError(`Review input exceeds the size limit: ${initialInputBytes} bytes, maximum ${MAX_INPUT_BYTES} bytes (512 KiB). Review aborted.`);
-  }
+  const files: PullRequestFile[] = [];
+  checkInputSize(JSON.stringify({ pullRequest, files }));
 
   const pages = octokit.paginate.iterator(
     octokit.rest.pulls.listFiles,
@@ -228,17 +226,35 @@ export async function getPullRequestFiles({
       throw new ReviewInputError(`Pull request exceeds the file limit: ${fileCount} files received, maximum ${MAX_FILES}. Review aborted.`);
     }
 
-    const inputBytes = Buffer.byteLength(JSON.stringify({
-      pullRequest,
-      files: [...files, ...pageFiles],
-    }), 'utf8');
-
-    if (inputBytes > MAX_INPUT_BYTES) {
-      throw new ReviewInputError(`Review input exceeds the size limit: ${inputBytes} bytes, maximum ${MAX_INPUT_BYTES} bytes (512 KiB). Review aborted.`);
-    }
-
     files.push(...pageFiles);
+    checkInputSize(JSON.stringify({ pullRequest, files }));
   }
+
+  const response = await octokit.rest.pulls.get({
+    owner,
+    repo,
+    pull_number: pullRequest.number,
+    headers: { accept: 'application/vnd.github.diff' },
+  });
+
+  const diff = z.string().parse(response.data);
+  checkInputSize(diff);
+
+  const patches = await getFilePatches(diff, signal);
+
+  if (!patches) {
+    throw new ReviewInputError('Could not read the GitHub pull request diff. Review aborted.');
+  }
+
+  for (const file of files) {
+    const patch = patches.get(file.filename);
+
+    if (patch !== undefined) {
+      file.patch = patch;
+    }
+  }
+
+  checkInputSize(JSON.stringify({ pullRequest, files }));
 
   return files;
 }
@@ -252,4 +268,12 @@ export function createGitHubClient(token: string, signal?: AbortSignal) {
       onSecondaryRateLimit: () => false,
     },
   });
+}
+
+function checkInputSize(input: string) {
+  const inputBytes = Buffer.byteLength(input, 'utf8');
+
+  if (inputBytes > MAX_INPUT_BYTES) {
+    throw new ReviewInputError(`Review input exceeds the size limit: ${inputBytes} bytes, maximum ${MAX_INPUT_BYTES} bytes (512 KiB). Review aborted.`);
+  }
 }

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import { devNull } from "node:os";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 
 const MAX_PATCH_LINES = 30;
 
@@ -65,10 +65,56 @@ export async function validateReviewPatch(
   }
 }
 
-function runGitApply(snapshotPath: string, diff: string, options: string[], signal: AbortSignal | undefined) {
+export async function getFilePatches(diff: string, signal: AbortSignal) {
+  const patches = new Map<string, string>();
+
+  if (!diff.trim()) {
+    return patches;
+  }
+
+  const gitInput = diff.endsWith("\n") ? diff : diff + "\n";
+  const statistics = await runGitApply(resolve("/"), gitInput, ["--numstat", "-z"], signal);
+
+  if (statistics === null || !statistics.endsWith("\0")) {
+    return null;
+  }
+
+  const entries = statistics.slice(0, -1).split("\0");
+  const sections = diff.split(/(?<=\n)(?=diff --git )/);
+
+  if (entries.length !== sections.length || !diff.startsWith("diff --git ")) {
+    return null;
+  }
+
+  for (const [index, entry] of entries.entries()) {
+    const match = /^(\d+\t\d+|-\t-)\t([\s\S]+)$/.exec(entry);
+
+    if (!match) {
+      return null;
+    }
+
+    const [, counts, filename] = match;
+    const section = sections[index];
+
+    if (counts === "-\t-" || counts === "0\t0") {
+      const metadataChange = /\n(?:old mode \d+\nnew mode |rename to |copy to )/.test(section);
+      const emptyFileChange = counts === "0\t0" && /\n(?:new file|deleted file) mode /.test(section);
+
+      if (!metadataChange && !emptyFileChange) {
+        continue;
+      }
+    }
+
+    patches.set(filename, (patches.get(filename) ?? "") + section);
+  }
+
+  return patches;
+}
+
+function runGitApply(cwd: string, diff: string, options: string[], signal: AbortSignal | undefined) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
 
-  env.GIT_CEILING_DIRECTORIES = dirname(snapshotPath);
+  env.GIT_CEILING_DIRECTORIES = dirname(cwd);
   env.GIT_CONFIG_GLOBAL = devNull;
   env.GIT_CONFIG_NOSYSTEM = "1";
   env.LC_ALL = "C";
@@ -76,7 +122,7 @@ function runGitApply(snapshotPath: string, diff: string, options: string[], sign
   return new Promise<string | null>((resolve, reject) => {
     let inputFailed = false;
 
-    const child = execFile("git", ["apply", ...options, "-"], { cwd: snapshotPath, env, signal }, (error, stdout, stderr) => {
+    const child = execFile("git", ["apply", ...options, "-"], { cwd, env, signal }, (error, stdout, stderr) => {
       if (signal?.aborted) {
         reject(signal.reason);
 

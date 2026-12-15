@@ -101,7 +101,7 @@ function getReviewWarnings({ files }: ReviewInput): ReviewWarning[] {
 
     warnings.push({
       code: "MISSING_PATCHES",
-      message: `Review input is partial: ${filesWithPatchCount} of ${files.length} files have non-empty text patches. Files without a text patch:\n${filenames}`,
+      message: `Review input is partial: ${filesWithPatchCount} of ${files.length} files have reviewable changes. Files without a usable diff:\n${filenames}`,
     });
   }
 
