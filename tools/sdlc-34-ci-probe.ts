@@ -1,1 +1,1 @@
-export const ciProbe: number = "intentional-failure";
+export const ciProbe: number = 34;
