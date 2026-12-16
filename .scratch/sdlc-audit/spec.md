@@ -18,7 +18,7 @@ Programista uruchamia `pnpm check` lokalnie, przed commitem i w CI. Podczas debu
 
 Etapy porządkują zakres. O kolejności rozpoczęcia decydują bezpośrednie zależności z pola **Blocked by** i status zadania. Na początku niezależne są 01, 03, 06, 07 i 24. Przed delegowaniem trzeba jeszcze uwzględnić wspólne pliki i interfejsy.
 
-Tickety 01–30 obejmują bieżący plan. Tickety 31–33 mają status `needs-triage` i osobne warunki podjęcia. Zatwierdzenie podziału i specyfikacji dotyczy dokumentacji. Realizacja wymaga odrębnego zlecenia.
+Tickety 01–30 i 34 obejmują bieżący plan. Tickety 31–33 mają status `needs-triage` i osobne warunki podjęcia. Zatwierdzenie podziału i specyfikacji dotyczy dokumentacji. Realizacja wymaga odrębnego zlecenia.
 
 ### Etap 1 — Statyczne zabezpieczenia jakości
 
@@ -30,6 +30,7 @@ Tickety 01–30 obejmują bieżący plan. Tickety 31–33 mają status `needs-tr
 | [04 — Wspólne polecenie sprawdzania projektu](issues/04-wspolne-sprawdzenie.md) | 01, 03 | 5–6 |
 | [05 — Automatyczna weryfikacja w CI i pre-commit](issues/05-ci-i-pre-commit.md) | 04 | 7–8 |
 | [06 — Aktualizacja ADR-0002](issues/06-aktualizacja-adr-0002.md) | — | 9 |
+| [34 — Blokada scalania PR-a bez pomyślnego `pnpm check`](issues/34-wymagany-check-przed-scaleniem.md) | 05 | 8 |
 
 ### Etap 2 — Scenariusze w node:test i skill $verify
 
@@ -99,7 +100,7 @@ Tickety 01–30 obejmują bieżący plan. Tickety 31–33 mają status `needs-tr
 5. Jako agent chcę uruchomić istniejące testy z katalogu głównego, żeby nie wyszukiwać ręcznie plików testowych.
 6. Jako programista chcę uzyskać jeden wiarygodny wynik sprawdzenia projektu, żeby wiedzieć, czy mogę przekazać zmianę do review.
 7. Jako nowy programista chcę odtworzyć sprawdzenia na świeżym checkoutcie, żeby nie zależały od prywatnej konfiguracji autora.
-8. Jako właściciel repozytorium chcę, żeby GitHub Actions odrzucało wadliwą zmianę nawet po pominięciu lokalnego hooka.
+8. Jako właściciel repozytorium chcę, żeby GitHub blokował scalenie PR-a do chronionej gałęzi, dopóki `pnpm check` nie przejdzie w GitHub Actions, nawet po pominięciu lokalnego hooka.
 9. Jako agent czytający decyzje architektoniczne chcę poznać rzeczywiste zachowanie strumienia modelu, żeby nie odtwarzać usuniętej warstwy.
 
 ### Etap 2 — Scenariusze w node:test i skill $verify
