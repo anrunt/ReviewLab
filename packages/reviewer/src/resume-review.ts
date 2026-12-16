@@ -24,7 +24,7 @@ export async function resumeReview(options: ReviewOptions): Promise<ReviewResult
     review = await ReviewConversation.open(reviewId, githubToken);
     signal.throwIfAborted();
 
-    const report = await resumeAnalysis(review, githubToken, signal);
+    const report = review.state.report ?? await resumeAnalysis(review, githubToken, signal);
 
     result = await completeReview(review, report);
   } catch (error) {
