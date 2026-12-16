@@ -5,7 +5,9 @@
     "moduleResolution": "NodeNext",
     "strict": true,
     "noEmit": true,
+    "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["apps/*/src/**/*.ts", "packages/*/src/**/*.ts"]
+  "include": ["apps/*/**/*.ts", "packages/*/**/*.ts", "tools/**/*.ts"],
+  "exclude": ["**/node_modules", "tools/oxlint/anti-slop/**"]
 }
