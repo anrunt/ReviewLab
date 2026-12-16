@@ -18,3 +18,5 @@ Status: done
 ## Comments
 
 Zamknięte po potwierdzeniu implementacji przez użytkownika. Od zmiany `7736ec9` wznowienie zwraca zapisany raport i ponawia sprzątanie snapshotu bez wznawiania analizy.
+
+Zmiana `7736ec9` trafiła na `feature/automatic-review` w [PR #4](https://github.com/anrunt/ReviewLab/pull/4).

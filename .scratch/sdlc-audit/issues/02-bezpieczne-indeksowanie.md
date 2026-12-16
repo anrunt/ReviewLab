@@ -1,6 +1,6 @@
 # 02: Bezpieczne indeksowanie w TypeScript
 
-Status: ready-for-agent
+Status: done
 
 **Etap 1** — Statyczne zabezpieczenia jakości
 
@@ -12,11 +12,17 @@ Status: ready-for-agent
 
 ## Kryteria akceptacji
 
-- [ ] `noUncheckedIndexedAccess` obowiązuje w całym zakresie wspólnego sprawdzenia typów.
-- [ ] Każdy ujawniony odczyt ma uzasadnione zachowanie przy braku wartości, np. zgłoszenie błędu wejścia, pominięcie opcjonalnego elementu lub sprawdzenie warunku.
-- [ ] Żadne naruszenie nie zostaje ukryte przez `!`, rzutowanie, wyłączenie pliku, supresję ani sztuczną wartość zastępczą.
-- [ ] Dotychczasowe poprawne wejścia zwracają ten sam wynik.
+- [x] `noUncheckedIndexedAccess` obowiązuje w całym zakresie wspólnego sprawdzenia typów.
+- [x] Każdy ujawniony odczyt ma uzasadnione zachowanie przy braku wartości, np. zgłoszenie błędu wejścia, pominięcie opcjonalnego elementu lub sprawdzenie warunku.
+- [x] Żadne naruszenie nie zostaje ukryte przez `!`, rzutowanie, wyłączenie pliku, supresję ani sztuczną wartość zastępczą.
+- [x] Dotychczasowe poprawne wejścia zwracają ten sam wynik.
 
 ## Dowód wykonania
 
 Zestawienie diagnostyki kompilatora przed poprawkami i po nich oraz przykład wyniku dla pustej kolekcji w faktycznie zmienionym miejscu.
+
+## Comments
+
+[PR #8](https://github.com/anrunt/ReviewLab/pull/8) scalono z `sdlc-audit/01-typescript`. W chwili zamykania zadania zmiany nie były jeszcze dostępne na `feature/automatic-review`.
+
+Według opisu PR-a po włączeniu `noUncheckedIndexedAccess` kompilator zgłosił 13 błędów, a po poprawkach żadnego. Lint i wszystkie 11 testów przeszły. Polecenie `auth logout` bez nazwy dostawcy wyświetliło sposób użycia i zakończyło się kodem 1 przed odczytem danych dostępowych.
