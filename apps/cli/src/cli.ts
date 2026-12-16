@@ -64,13 +64,15 @@ if (args.values.help) {
 const { positionals } = args;
 
 if (positionals[0] === "auth") {
-  if (positionals[1] === "login" || positionals[1] === "status") {
+  const [, command, providerId] = positionals;
+
+  if (command === "login" || command === "status") {
     if (positionals.length !== 2) {
-      console.error(`Usage: pnpm dev auth ${positionals[1]}`);
+      console.error(`Usage: pnpm dev auth ${command}`);
       process.exit(1);
     }
-  } else if (positionals[1] === "logout") {
-    if (positionals.length !== 3 || !positionals[2].trim()) {
+  } else if (command === "logout") {
+    if (positionals.length !== 3 || !providerId?.trim()) {
       console.error("Usage: pnpm dev auth logout <provider>");
       process.exit(1);
     }
@@ -80,7 +82,7 @@ if (positionals[0] === "auth") {
   }
 
   try {
-    if (positionals[1] === "login") {
+    if (command === "login") {
       const result = await login();
 
       if (result.status === "completed") {
@@ -89,7 +91,7 @@ if (positionals[0] === "auth") {
       } else if (result.status === "unchanged") {
         console.log(`Login skipped for ${result.providerId}. Saved credentials have not been changed.`);
       }
-    } else if (positionals[1] === "status") {
+    } else if (command === "status") {
       const statuses = await getAuthStatus();
 
       if (statuses.length === 0) {
@@ -101,8 +103,7 @@ if (positionals[0] === "auth") {
       }
 
       console.log("Model access and credential validity have not been verified. Environment API keys are not included.");
-    } else if (positionals[1] === "logout") {
-      const providerId = positionals[2];
+    } else if (command === "logout" && providerId) {
       const removed = await logout(providerId);
 
       if (removed) {

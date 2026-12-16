@@ -27,9 +27,12 @@ test("keeps mode and content together, replacing the listFiles hunk and skipping
   const file = { ...script, sha: "a".repeat(40), additions: 1, deletions: 1, changes: 2, patch: hunk };
   const input = await prepare(t, [image, file, { ...script, filename: "missing" }], diff + binary);
 
-  assert.equal(input.files[0].patch, undefined);
-  assert.equal(input.files[1].patch, diff);
-  assert.equal(input.files[2].patch, undefined);
+  const [binaryFile, changedFile, missingPatchFile] = input.files;
+
+  assert.ok(binaryFile && changedFile && missingPatchFile);
+  assert.equal(binaryFile.patch, undefined);
+  assert.equal(changedFile.patch, diff);
+  assert.equal(missingPatchFile.patch, undefined);
 });
 
 test("matches a rename by the new path even when Git quotes UTF-8 bytes", async (t) => {
@@ -37,7 +40,10 @@ test("matches a rename by the new path even when Git quotes UTF-8 bytes", async 
   const diff = 'diff --git a/deploy.sh "b/caf\\303\\251.sh"\nsimilarity index 100%\nrename from deploy.sh\nrename to "caf\\303\\251.sh"\n';
   const input = await prepare(t, [file], diff);
 
-  assert.equal(input.files[0].patch, diff);
+  const [reviewedFile] = input.files;
+
+  assert.ok(reviewedFile);
+  assert.equal(reviewedFile.patch, diff);
 });
 
 test("rejects a binary-only PR before creating a conversation", async (t) => {
@@ -48,7 +54,10 @@ test("keeps a mode change even when the file content is binary", async (t) => {
   const diff = mode + "index 1234567..7654321\nBinary files a/deploy.sh and b/deploy.sh differ\n";
   const input = await prepare(t, [script], diff);
 
-  assert.equal(input.files[0].patch, diff);
+  const [reviewedFile] = input.files;
+
+  assert.ok(reviewedFile);
+  assert.equal(reviewedFile.patch, diff);
 });
 
 test("does not treat an index line alone as a reviewable change", async (t) => {
@@ -61,7 +70,10 @@ test("keeps a text change without a trailing newline exactly as received", async
   const diff = "diff --git a/deploy.sh b/deploy.sh\n--- a/deploy.sh\n+++ b/deploy.sh\n@@ -1 +1 @@\n-x\n+diff --git a/y b/y";
   const input = await prepare(t, [script], diff);
 
-  assert.equal(input.files[0].patch, diff);
+  const [reviewedFile] = input.files;
+
+  assert.ok(reviewedFile);
+  assert.equal(reviewedFile.patch, diff);
 });
 
 test("rejects an empty diff even when listFiles reports a changed path", async (t) => {

@@ -96,6 +96,10 @@ export async function getFilePatches(diff: string, signal: AbortSignal) {
     const [, counts, filename] = match;
     const section = sections[index];
 
+    if (counts === undefined || filename === undefined || section === undefined) {
+      return null;
+    }
+
     if (counts === "-\t-" || counts === "0\t0") {
       const metadataChange = /\n(?:old mode \d+\nnew mode |rename to |copy to )/.test(section);
       const emptyFileChange = counts === "0\t0" && /\n(?:new file|deleted file) mode /.test(section);
