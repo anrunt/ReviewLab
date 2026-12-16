@@ -74,6 +74,7 @@ export function createSubmitReviewReportTool(snapshotPath: string) {
 
       return {
         output: [{ type: "text", text: "Review report structure, locations and proposed diffs validated." }],
+        control: { terminate: true },
       };
     },
   });

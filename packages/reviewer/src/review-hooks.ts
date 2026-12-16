@@ -1,7 +1,9 @@
 import {
   GenerationTask,
   hook,
+  LiveDoc,
   ToolResultEntry,
+  ToolTask,
   UserEntry,
   type Conversation,
   type ConversationId,
@@ -16,7 +18,13 @@ const REPORT_REMINDER = `Submit the complete review using ${SUBMIT_REVIEW_REPORT
 
 export function createReviewHooks(conversation: Conversation) {
   return [hook(GenerationTask, {
-    async afterTools(_assistantEntryId, resultEntryIds, _api, context) {
+    async afterTools(_assistantEntryId, resultEntryIds, api, context) {
+      const live = await api.snapshot(LiveDoc, api.conversationId, context);
+
+      if (live?.tools?.length !== 1) {
+        return;
+      }
+
       await conversation.commit(async (tx) => {
         for (const entryId of resultEntryIds.toSorted((left, right) => left - right)) {
           const entry = await tx.entry(ToolResultEntry, entryId);
@@ -75,6 +83,18 @@ export function createReviewHooks(conversation: Conversation) {
 
       if (shouldRemind) {
         return { continue: REPORT_REMINDER };
+      }
+    },
+  }), hook(ToolTask, {
+    async beforeTool(call, api, context) {
+      if (call.name !== SUBMIT_REVIEW_REPORT_TOOL_NAME) {
+        return;
+      }
+
+      const live = await api.snapshot(LiveDoc, api.conversationId, context);
+
+      if (live?.tools?.length !== 1) {
+        return { block: "Submit the review report as the only tool call in a separate turn, after completing all necessary reads." };
       }
     },
   })];
