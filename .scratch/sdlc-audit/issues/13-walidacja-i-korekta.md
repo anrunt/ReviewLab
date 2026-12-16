@@ -6,7 +6,7 @@ Status: ready-for-agent
 
 **What to build:** Pięć przypadków przeprowadza raport przez rzeczywiste narzędzie `submit_review_report`, walidację, komunikaty diagnostyczne i utrwalenie wyniku.
 
-**Blocked by:** [08 — CLI do uruchamiania scenariuszy](08-cli-verify.md), [10 — Przerwanie i wznowienie procesu w scenariuszu](10-restart-procesu.md)
+**Blocked by:** [10 — Przerwanie i wznowienie procesu w scenariuszu](10-restart-procesu.md)
 
 **[Historyjki ze specyfikacji](../spec.md)** — 23, 24, 25
 

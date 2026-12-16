@@ -1,22 +1,22 @@
-# 09: Dowody wykonania i raportowanie błędów
+# 09: Diagnostyka scenariuszy
 
 Status: ready-for-agent
 
-**Etap 2** — Wspólna infrastruktura pnpm verify
+**Etap 2** — Scenariusze w node:test i skill $verify
 
-**What to build:** Po wykonaniu scenariusza człowiek dostaje krótkie podsumowanie, a agent może odczytać ten sam wynik w stabilnym formacie JSON.
+**What to build:** Na przykładzie `review:success` pokazać, jak z wyniku `node:test` rozpoznać niespełnione oczekiwanie i odtworzyć problem.
 
-**Blocked by:** [08 — CLI do uruchamiania scenariuszy](08-cli-verify.md)
+**Blocked by:** [07 — Deterministyczne wykonanie pełnego review](07-pelne-review.md)
 
 **[Historyjki ze specyfikacji](../spec.md)** — 14, 15, 16
 
 ## Kryteria akceptacji
 
-- [ ] Dla każdego przypadku wynik zawiera nazwę, status, czas, oczekiwanie, obserwację, uporządkowane zdarzenia, liczbę wywołań modelu i GitHuba oraz polecenie odtworzenia.
-- [ ] `--json` zwraca poprawny dokument na standardowym wyjściu także przy porażce. Kod wyjścia odpowiada wynikowi, a logi pomocnicze nie uszkadzają JSON.
+- [ ] Wykorzystujemy standardowy wynik `node:test` i komunikaty asercji. Przy porażce można ustalić nazwę przypadku, oczekiwanie i obserwację oraz podać polecenie odtworzenia.
+- [ ] Scenariusz pokazuje liczniki lub kolejność zdarzeń tylko wtedy, gdy są potrzebne do potwierdzenia zachowania, np. braku dodatkowego wywołania modelu po ponownym otwarciu review.
 - [ ] Wynik nie zawiera poświadczeń, surowych nagłówków, prywatnego kodu ani pełnej historii rozmowy. Sprawdzono to z rozpoznawalną sztuczną wartością.
-- [ ] Na podstawie zdarzeń można opisać moment przerwania i drogę wznowienia. Diagram tworzy się wyłącznie na potrzeby wyjaśnienia konkretnego przebiegu lub błędu.
+- [ ] Nie wymagamy własnego formatu JSON, osobnego programu raportującego ani pełnej historii każdego poprawnego przebiegu.
 
 ## Dowód wykonania
 
-Para wyników tekstowych i JSON dla sukcesu oraz celowo niespełnionego oczekiwania. Załączony przykład pozwala powtórzyć dokładnie ten przypadek.
+Zachować standardowy wynik sukcesu i kontrolowanej porażki `review:success` wraz z komendą odtworzenia. Niespełnione oczekiwanie daje niezerowy kod wyjścia.

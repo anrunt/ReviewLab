@@ -6,7 +6,7 @@ Status: ready-for-agent
 
 **What to build:** Programista potrafi wykazać różnicę między `resumeReview` a `retryReview` na tej samej historii rozmowy.
 
-**Blocked by:** [08 — CLI do uruchamiania scenariuszy](08-cli-verify.md)
+**Blocked by:** [07 — Deterministyczne wykonanie pełnego review](07-pelne-review.md)
 
 **[Historyjki ze specyfikacji](../spec.md)** — 21, 22
 

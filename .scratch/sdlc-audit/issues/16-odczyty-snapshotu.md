@@ -6,7 +6,7 @@ Status: ready-for-agent
 
 **What to build:** Kontrolowany model wywołuje rzeczywiste narzędzia odczytu na zbiorze plików o znanej zawartości.
 
-**Blocked by:** [08 — CLI do uruchamiania scenariuszy](08-cli-verify.md)
+**Blocked by:** [07 — Deterministyczne wykonanie pełnego review](07-pelne-review.md)
 
 **[Historyjki ze specyfikacji](../spec.md)** — 30, 31, 32
 

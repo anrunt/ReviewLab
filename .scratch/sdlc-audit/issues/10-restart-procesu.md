@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Etap 2** — Wspólna infrastruktura pnpm verify
+**Etap 2** — Scenariusze w node:test i skill $verify
 
 **What to build:** Scenariusz może zatrzymać proces Node w potwierdzonym punkcie przebiegu i wznowić to samo review w innym procesie. Pierwszą demonstracją jest przebieg rozwijany w tickecie 11.
 

@@ -10,7 +10,7 @@ Programista nie ma też jednej odpowiedzi na pytania, co można już zrealizowa�
 
 ## Solution
 
-Programista uruchamia `pnpm check` i otrzymuje taki sam wynik lokalnie oraz w CI. Agent może wybrać konkretne zachowanie przez `pnpm verify`, odtworzyć je na kontrolowanych danych i przedstawić porównanie wyniku z oczekiwaniem. Przykładowo po zatrzymaniu procesu tuż po zapisie raportu drugi proces odzyskuje identyczny wynik. Dowód pokazuje moment przerwania i brak dodatkowych wywołań modelu.
+Programista uruchamia `pnpm check` lokalnie, przed commitem i w CI. Podczas debugowania agent korzysta ze skilla `$verify`, żeby znaleźć i uruchomić wybrane testy przez `node:test`. Na przykład po zatrzymaniu procesu tuż po zapisie raportu drugi proces ma odzyskać identyczny wynik. Test potwierdza moment przerwania i brak dodatkowych wywołań modelu.
 
 `pnpm issues` odczytuje lokalne projekty, oblicza zależności i pokazuje pracę dostępną dla agenta. Skill `full-throttle` korzysta z tych informacji, proponuje jeden plan i w zatwierdzonym zakresie prowadzi zadania od odtworzenia problemu do sprawdzenia zintegrowanych zmian. Użytkownik otrzymuje wyniki, dowody oraz decyzje, których agent nie mógł sam podjąć.
 
@@ -31,28 +31,28 @@ Tickety 01–30 obejmują bieżący plan. Tickety 31–33 mają status `needs-tr
 | [05 — Automatyczna weryfikacja w CI i pre-commit](issues/05-ci-i-pre-commit.md) | 04 | 7–8 |
 | [06 — Aktualizacja ADR-0002](issues/06-aktualizacja-adr-0002.md) | — | 9 |
 
-### Etap 2 — Wspólna infrastruktura pnpm verify
+### Etap 2 — Scenariusze w node:test i skill $verify
 
 | Ticket | Wymaga ukończenia | Historyjki |
 | --- | --- | --- |
 | [07 — Deterministyczne wykonanie pełnego review](issues/07-pelne-review.md) | — | 10–11 |
-| [08 — CLI do uruchamiania scenariuszy](issues/08-cli-verify.md) | 07 | 12–13 |
-| [09 — Dowody wykonania i raportowanie błędów](issues/09-dowody-wykonania.md) | 08 | 14–16 |
+| [08 — Skill $verify do testowania i debugowania](issues/08-skill-verify.md) | 04, 07 | 12–13 |
+| [09 — Diagnostyka scenariuszy](issues/09-dowody-wykonania.md) | 07 | 14–16 |
 | [10 — Przerwanie i wznowienie procesu w scenariuszu](issues/10-restart-procesu.md) | 07 | 17 |
 
 ### Etap 3 — Deterministyczna weryfikacja silnika
 
 | Ticket | Wymaga ukończenia | Historyjki |
 | --- | --- | --- |
-| [11 — Odzyskiwanie review po awarii](issues/11-odzyskiwanie-review.md) | 08, 10 | 18–20 |
-| [12 — Jawne ponawianie analizy](issues/12-ponawianie-analizy.md) | 08 | 21–22 |
-| [13 — Walidacja raportu i trwały limit korekt](issues/13-walidacja-i-korekta.md) | 08, 10 | 23–25 |
-| [14 — Brak raportu i automatyczne przypomnienie](issues/14-brak-raportu.md) | 08, 10 | 26–27 |
-| [15 — Przygotowanie i odzyskiwanie snapshotu](issues/15-przygotowanie-snapshotu.md) | 08, 10 | 28–29 |
-| [16 — Weryfikacja narzędzi odczytu repozytorium](issues/16-odczyty-snapshotu.md) | 08 | 30–32 |
-| [17 — Równoległe review i blokady procesów](issues/17-rownoleglosc-i-blokady.md) | 08, 10 | 33–34 |
-| [18 — Anulowanie i limity czasu review](issues/18-anulowanie-i-limity.md) | 08 | 35–36 |
-| [19 — Walidacja proponowanych diffów](issues/19-walidacja-diffow.md) | 08 | 37–38 |
+| [11 — Odzyskiwanie review po awarii](issues/11-odzyskiwanie-review.md) | 10 | 18–20 |
+| [12 — Jawne ponawianie analizy](issues/12-ponawianie-analizy.md) | 07 | 21–22 |
+| [13 — Walidacja raportu i trwały limit korekt](issues/13-walidacja-i-korekta.md) | 10 | 23–25 |
+| [14 — Brak raportu i automatyczne przypomnienie](issues/14-brak-raportu.md) | 10 | 26–27 |
+| [15 — Przygotowanie i odzyskiwanie snapshotu](issues/15-przygotowanie-snapshotu.md) | 10 | 28–29 |
+| [16 — Weryfikacja narzędzi odczytu repozytorium](issues/16-odczyty-snapshotu.md) | 07 | 30–32 |
+| [17 — Równoległe review i blokady procesów](issues/17-rownoleglosc-i-blokady.md) | 10 | 33–34 |
+| [18 — Anulowanie i limity czasu review](issues/18-anulowanie-i-limity.md) | 07 | 35–36 |
+| [19 — Walidacja proponowanych diffów](issues/19-walidacja-diffow.md) | 07 | 37–38 |
 | [20 — Integracja scenariuszy z CI](issues/20-verify-w-ci.md) | 05, 09, 11, 12, 13, 14, 15, 16, 17, 18, 19 | 39–40 |
 
 ### Etap 4 — Stan i zakończenie review
@@ -77,7 +77,7 @@ Tickety 01–30 obejmują bieżący plan. Tickety 31–33 mają status `needs-tr
 | Ticket | Wymaga ukończenia | Historyjki |
 | --- | --- | --- |
 | [28 — Automatyczne planowanie realizacji funkcjonalności](issues/28-full-throttle-plan.md) | 25, 26 | 54–56 |
-| [29 — Autonomiczna realizacja i delegowanie zadań](issues/29-full-throttle-realizacja.md) | 20, 28 | 57–59 |
+| [29 — Autonomiczna realizacja i delegowanie zadań](issues/29-full-throttle-realizacja.md) | 08, 20, 28 | 57–59 |
 | [30 — Weryfikacja całego workflow full-throttle](issues/30-full-throttle-proba.md) | 29 | 60–61 |
 
 ### Etap 7 — Przyszłe rozszerzenia
@@ -102,14 +102,14 @@ Tickety 01–30 obejmują bieżący plan. Tickety 31–33 mają status `needs-tr
 8. Jako właściciel repozytorium chcę, żeby GitHub Actions odrzucało wadliwą zmianę nawet po pominięciu lokalnego hooka.
 9. Jako agent czytający decyzje architektoniczne chcę poznać rzeczywiste zachowanie strumienia modelu, żeby nie odtwarzać usuniętej warstwy.
 
-### Etap 2 — Wspólna infrastruktura pnpm verify
+### Etap 2 — Scenariusze w node:test i skill $verify
 
 10. Jako agent chcę wykonać pełne review bez konta GitHub ani OpenAI, żeby odtworzyć wynik bez opłat i zależności od sieci.
 11. Jako opiekun silnika chcę sprawdzić wynik po ponownym otwarciu bazy, żeby mieć pewność, że użytkownik odzyska zapisany raport.
-12. Jako agent chcę znaleźć scenariusz po nazwie i krótkim opisie, żeby trafić w zmienione zachowanie.
+12. Jako agent chcę odnaleźć istniejący test według zachowania i potwierdzić jego wykonanie, żeby literówka w filtrze nie dała mi fałszywej pewności.
 13. Jako programista chcę uruchomić pojedynczy przypadek, grupę lub całość, żeby dobrać czas weryfikacji do zakresu zmiany.
-14. Jako recenzent chcę zobaczyć oczekiwany i rzeczywisty wynik oraz kolejność zdarzeń, żeby ocenić dowód działania.
-15. Jako agent chcę odczytać wynik przez `--json`, żeby automatycznie rozpoznać awarię i powtórzyć przypadek.
+14. Jako recenzent chcę poznać oczekiwany i rzeczywisty wynik oraz zdarzenia istotne dla danej awarii, żeby ocenić dowód działania.
+15. Jako agent chcę rozpoznać nieudany przypadek w wyniku `node:test` i odtworzyć go osobno, żeby szybko zdiagnozować przyczynę.
 16. Jako użytkownik chcę udostępnić wynik diagnostyczny bez ujawniania danych konta ani prywatnego kodu.
 17. Jako programista chcę przerwać rzeczywisty proces w znanym momencie i uruchomić kolejny, żeby sprawdzić trwałość danych po awarii.
 
@@ -185,7 +185,7 @@ Tickety 01–30 obejmują bieżący plan. Tickety 31–33 mają status `needs-tr
 1. Najpierw usuwamy błędny wzorzec z API lub typu. Dobrze określone naruszenia wykrywa kompilator, linter albo CI. Instrukcje dla agentów opisują decyzje wymagające oceny sytuacji, np. konflikt między niezależnymi zmianami. Powracające uwagi z review powinny prowadzić do poprawy kodu lub narzędzi.
 2. Własny TypeScript obejmuje również testy i narzędzia. `skipLibCheck` wyłącza sprawdzanie treści deklaracji bibliotek, a użycie ich API nadal podlega kontroli typów. `noUncheckedIndexedAccess` wymaga obsłużenia brakującej wartości przy indeksowaniu.
 3. Oxlint dostaje wyłącznie dziewięć reguł wymienionych w tickecie 03. Każda nowa kontrola obejmuje zastany kod. Usuwamy naruszenia bez supresji i uruchamiamy kontrolę w CI.
-4. `pnpm test` uruchamia istniejące testy. Docelowo `pnpm check` obejmuje lint, typy, testy, walidację trackera i pełne scenariusze. GitHub Actions i odtwarzalny hook pre-commit korzystają ze wspólnej komendy. Lokalne pominięcie hooka pozostawia kontrolę w CI.
+4. `pnpm test` uruchamia przez `node:test` istniejące testy oraz wszystkie wdrożone scenariusze dokładnie raz. Docelowo `pnpm check` obejmuje lint, typy, `pnpm test` i walidację trackera. Hook pre-commit i GitHub Actions uruchamiają pełne `pnpm check`. Pominięcie hooka pozostawia kontrolę w CI. Przed ewentualnym skróceniem kontroli lokalnej mierzymy czas pełnego przebiegu.
 5. ADR-0002 wymaga ograniczonej korekty dotyczącej opisu strumienia modelu. Pozostałe decyzje o OAuth, komunikatach CLI, sekretach i dostępie do bazy pozostają w mocy.
 
 ### Wspólny silnik review
@@ -202,10 +202,10 @@ Tickety 01–30 obejmują bieżący plan. Tickety 31–33 mają status `needs-tr
 
 | Polecenie | Wynik |
 | --- | --- |
-| `pnpm verify --list` | Mapa nazw, zachowań i poleceń odtworzenia. |
-| `pnpm verify review:crash-after-report --json` | Tylko wskazany przypadek i dowód w JSON. |
-| `pnpm verify snapshot` | Wszystkie przypadki grupy snapshotów. |
-| `pnpm verify --all` | Cały zestaw deterministyczny. |
+| `pnpm check` | Pełna weryfikacja projektu. |
+| `pnpm test` | Wszystkie testy, w tym scenariusze z Pi. |
+| `node --import tsx --test <pliki>` | Testy ze wskazanych plików. |
+| `node --import tsx --test --test-name-pattern='^review:success$' <plik>` | Pojedynczy scenariusz w wybranym pliku. Filtr `'^snapshot:'` wybiera grupę we wskazanych plikach. |
 | `pnpm issues list [feature]` | Wykryte funkcjonalności i ich zadania, opcjonalnie zawężone do jednej. |
 | `pnpm issues show <feature> <NN>` | Pojedynczy ticket, odnośnik do specyfikacji i zależności. |
 | `pnpm issues ready [feature]` | Zadania dla agenta ze spełnionymi zależnościami. |
@@ -213,13 +213,15 @@ Tickety 01–30 obejmują bieżący plan. Tickety 31–33 mają status `needs-tr
 | `pnpm issues graph <feature>` | Graf zależności i możliwe grupy pracy równoległej. |
 | `pnpm issues validate` | Spójność danych i diagnostyka uszkodzonych relacji. |
 
-Obie rodziny poleceń udostępniają `--json`. Kod wyjścia rozróżnia sukces i porażkę. Poprawna pusta lista gotowych zadań jest dozwolona. Weryfikacja, która nie uruchomiła żadnego wybranego scenariusza, zgłasza błąd.
+Skill `$verify` opisuje wyszukiwanie testów w repozytorium i dobór poleceń. Po użyciu filtra agent sprawdza nazwy wykonanych testów. Node może zwrócić kod 0 i pokazać sam plik, gdy filtr nie pasuje do żadnego przypadku. Taki wynik nie potwierdza wykonania scenariusza.
+
+Polecenia `pnpm issues` udostępniają `--json`. Kod wyjścia rozróżnia sukces i porażkę. Poprawna pusta lista gotowych zadań jest dozwolona.
 
 ### Lokalny tracker i full-throttle
 
 - Markdown pozostaje źródłem danych. CLI tylko odczytuje projekty według konwencji lokalnego trackera. Nie zakłada konkretnej nazwy funkcjonalności ani obowiązkowego pola etapu. Para nazwy funkcjonalności i lokalnego numeru identyfikuje zadanie. Projekty z mapą i osobnym cyklem statusów `/wayfinder` pozostają oddzielne.
 - Triage określa, komu przeznaczono zadanie. Wartość `done` oznacza ukończenie zgodnie z praktyką istniejącego trackera. Agent wybiera `ready-for-agent` dopiero wtedy, gdy wszyscy poprzednicy mają `done`. Walidacja wykrywa także brakujące cele, cykle i niejednoznaczność numerów.
-- Skill korzysta z gotowych poleceń. Po rozpoznaniu zakresu i możliwych konfliktów przedstawia jeden plan z oczekiwanymi dowodami. Zgody na kod, testy i commity wynikają z polecenia użytkownika i zasad projektu. Zakres nie rozszerza się automatycznie po odblokowaniu następnych zadań.
+- Skill `full-throttle` korzysta z `pnpm issues` przy planowaniu i z `$verify` przy odtwarzaniu błędów oraz sprawdzaniu zmian. Po rozpoznaniu zakresu i możliwych konfliktów przedstawia jeden plan z oczekiwanymi dowodami. Zgody na kod, testy i commity wynikają z polecenia użytkownika i zasad projektu. Zakres nie rozszerza się automatycznie po odblokowaniu następnych zadań.
 - Agent prowadzący rozdziela niezależne zadania, chroni niezakończone zmiany użytkownika i weryfikuje zintegrowany wynik. Dopiero wtedy uzupełnia checklisty, dopisuje dowody w sekcji `Comments` i zmienia statusy. Po każdym takim kroku ponownie sprawdza gotowość. Porażka blokuje zadania zależne, a pozostałe mogą być kontynuowane.
 - Przed powrotem do użytkownika agent rozwiązuje samodzielnie kwestie techniczne w zatwierdzonym zakresie. Raportuje istotne nierozstrzygnięte decyzje, wyniki, dowody, ograniczenia i następne dostępne zadania.
 
@@ -227,17 +229,20 @@ Obie rodziny poleceń udostępniają `--json`. Kod wyjścia rozróżnia sukces i
 
 ### Co sprawdzamy
 
-Punktem odniesienia jest 11 istniejących przypadków mapowania wejścia PR-a w `node:test`. Pozostają osobnym zestawem. Nowe przypadki sprawdzają zachowanie widoczne u wywołującego oraz trwałe skutki operacji. Po zmianie implementacji przy tym samym zachowaniu scenariusz nadal powinien przechodzić.
+Zachowujemy 11 istniejących testów mapowania wejścia PR-a. Główną metodą weryfikacji silnika są scenariusze integracyjne z Pi. Sprawdzają wynik widoczny dla wywołującego oraz trwałe skutki operacji. Po zmianie implementacji przy tym samym zachowaniu scenariusz nadal powinien przechodzić.
+
+Najpierw szukamy istniejącego sprawdzenia. Nowy test wymaga wyraźnej zgody i konkretnego ryzyka, którego obecne kontrole nie wykrywają. Wybieramy najtańszy wiarygodny sposób weryfikacji. Nie wymagamy testu jednostkowego dla każdego modułu, procentowego progu pokrycia ani powtarzania tego samego scenariusza na kilku poziomach. Jednorazowa próba może wystarczyć jako dowód wykonania zadania.
 
 - Silnik uruchamiamy przez publiczne operacje review. Kontrolujemy zewnętrzne odpowiedzi GitHuba i modelu, korzystając z syntetycznego PR-a, `fauxProvider` i `fauxToolCall` z pi-ai. Rzeczywiste pi-durable, SQLite, system plików, Git i ripgrep wykonują swoją pracę. Każdy przebieg dostaje osobny katalog danych.
+- Granice walidacji diffu, np. 30 i 31 zmienionych linii, można sprawdzić bezpośrednio na plikach z użyciem Gita. Przebieg z Pi sprawdza reakcję silnika na odrzucenie raportu lub błąd techniczny.
 - Przy awarii pierwszy proces musi osiągnąć oznaczony punkt, zanim zostanie przerwany. Drugi proces otwiera tę samą bazę. Dowód uwzględnia tożsamość review, stan zapisu i różnice w licznikach. Anulowanie sygnałem i nagłe zatrzymanie procesu mają osobne przypadki.
-- Polecenia sprawdzamy od świeżego checkoutu po instalacji z pliku blokady. Porównujemy zażądany i rzeczywiście wykonany przypadek. Kontrolnie wywołujemy rozbieżność, która powinna zakończyć sprawdzenie błędem. Nie osłabiamy oczekiwań, żeby uzyskać zielony wynik.
-- Tracker sprawdzamy na rzeczywistych danych w trybie odczytu oraz syntetycznych projektach z powtarzającymi się numerami i wadliwymi relacjami. Skill przechodzi oddzielną próbę prowadzoną przez agenta bez wcześniejszego kontekstu.
+- Polecenia sprawdzamy na świeżym checkoutcie po instalacji z pliku blokady. CI porównuje nazwy wykonanych testów z zestawem bazowym i odrzuca przebieg, jeśli któryś obowiązkowy scenariusz pominięto lub uruchomiono więcej niż raz. Kontrolnie wywołujemy rozbieżność, która powinna zakończyć sprawdzenie błędem.
+- Tracker sprawdzamy na rzeczywistych danych w trybie odczytu oraz syntetycznych projektach z powtarzającymi się numerami i wadliwymi relacjami. Skill `full-throttle` przechodzi oddzielną próbę prowadzoną przez agenta bez wcześniejszego kontekstu.
 - Zamknięcie zadania wymaga artefaktu określonego przed zmianą. Zależnie od zadania jest to diagnostyka, historia zdarzeń, porównanie wyniku lub zapis pracy agenta. Sam kod wyjścia nie pokazuje, czy osiągnięto właściwy warunek.
 
 ### Zestaw bazowy — 35 scenariuszy
 
-| Ticket | Nazwy do uruchomienia przez pnpm verify |
+| Ticket | Nazwy testów w `node:test` |
 | --- | --- |
 | 07 | `review:success` |
 | 11 | `review:resume`, `review:crash-after-report`, `review:cleanup-failure`, `review:resume-without-model-access`, `review:resume-preserves-input` |
@@ -256,10 +261,11 @@ Pierwszy scenariusz wyznacza wzorzec. Pozostałe 34 można rozdzielić na pięć
 
 Dla `review:crash-after-report` artefakt pokazuje kolejno zapis poprawnego raportu, przerwanie przed zakończeniem rozmowy i odczyt przez drugi proces. Raporty są zgodne, a przyrost liczby żądań modelu, pobrań snapshotu i prób korekty wynosi zero. Brak potwierdzenia momentu awarii unieważnia wynik.
 
-Wynik tekstowy i JSON zawierają oczekiwanie, obserwację, czas, chronologię, liczniki i komendę odtworzenia. Dowód pomija sekrety, prywatny kod i surowe rozmowy. Diagram przebiegu powstaje z obserwowanych zdarzeń tylko przy wyjaśnianiu nowego zachowania albo konkretnego błędu.
+Korzystamy ze standardowego wyniku `node:test`. Przy porażce podajemy nazwę przypadku, oczekiwany i rzeczywisty wynik oraz polecenie odtworzenia. Chronologię i liczniki zachowujemy tam, gdzie potwierdzają wymagane zachowanie. Diagnostyka pomija sekrety, prywatny kod i surowe rozmowy. Diagram przebiegu powstaje tylko przy wyjaśnianiu nowego zachowania albo konkretnego błędu.
 
 ## Out of Scope
 
+- Osobne CLI do uruchamiania scenariuszy, własny format wyników testów w JSON i obowiązkowa chronologia każdego udanego przebiegu.
 - Naprawianie deklaracji pi-ai w zależnościach, włączanie całej kategorii `correctness`, reguły `no-loss-of-precision` lub kolejnych reguł anti-slop.
 - Przywrócenie wrappera strumienia modelu, kompatybilność z historycznymi tekstami przypomnień i osobna przebudowa walidacji ścieżek bez wykazanego problemu.
 - Migracja historycznych baz, automatyczne kasowanie danych, powtórna implementacja ukończonego wznowienia i zmiany w trackerze projektu `automatic-review`.
@@ -277,4 +283,4 @@ Po ukończeniu dashboardu można osobno ocenić rzeczywisty model. Precision ozn
 
 ### Jak wykorzystać kolejną awarię
 
-Zachować minimalne wejście i przebieg prowadzący do błędu. Odtworzyć go przed poprawką, usunąć mylący przykład lub zawęzić API, a następnie sprawdzić tę samą reprodukcję i całe powiązane zachowanie. Jeśli podobny błąd może wrócić, dodać kontrolę do najtańszego wiarygodnego poziomu weryfikacji. Jeśli agent nie potrafił dostarczyć dowodu, uzupełnić narzędzie o brakującą obserwację.
+Zachować minimalne wejście i przebieg prowadzący do błędu. Odtworzyć go przed poprawką, usunąć mylący przykład lub zawęzić API, a następnie sprawdzić tę samą reprodukcję i całe powiązane zachowanie. Jeśli podobny błąd może wrócić, sprawdzić, czy istniejące kontrole go wykrywają, i w razie luki zaproponować najtańszą wiarygodną kontrolę. Jeśli agent nie potrafił dostarczyć dowodu, uzupełnić narzędzie o brakującą obserwację.

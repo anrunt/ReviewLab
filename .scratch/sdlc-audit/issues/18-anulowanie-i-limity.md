@@ -6,7 +6,7 @@ Status: ready-for-agent
 
 **What to build:** Scenariusze sprawdzają obserwowalne przerwanie działania, stan review po zamknięciu i możliwość dalszego użycia zasobów.
 
-**Blocked by:** [08 — CLI do uruchamiania scenariuszy](08-cli-verify.md)
+**Blocked by:** [07 — Deterministyczne wykonanie pełnego review](07-pelne-review.md)
 
 **[Historyjki ze specyfikacji](../spec.md)** — 35, 36
 

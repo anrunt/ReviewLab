@@ -6,7 +6,7 @@ Status: ready-for-agent
 
 **What to build:** Model kończący analizę bez wysłania raportu dostaje ograniczoną szansę uzupełnienia wyniku. Przebieg można sprawdzić przed restartem i po nim.
 
-**Blocked by:** [08 — CLI do uruchamiania scenariuszy](08-cli-verify.md), [10 — Przerwanie i wznowienie procesu w scenariuszu](10-restart-procesu.md)
+**Blocked by:** [10 — Przerwanie i wznowienie procesu w scenariuszu](10-restart-procesu.md)
 
 **[Historyjki ze specyfikacji](../spec.md)** — 26, 27
 

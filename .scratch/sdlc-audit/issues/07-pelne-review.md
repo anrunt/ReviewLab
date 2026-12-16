@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Etap 2** — Wspólna infrastruktura pnpm verify
+**Etap 2** — Scenariusze w node:test i skill $verify
 
 **What to build:** Scenariusz `review:success` prowadzi od syntetycznego PR-a przez narzędzia modelu do raportu, który można odczytać po zamknięciu procesu analizy.
 

@@ -6,7 +6,7 @@ Status: ready-for-agent
 
 **What to build:** Dwa procesy korzystają z lokalnych baz SQLite i rzeczywistych blokad zgodnie z ADR-0001. Scenariusze odróżniają ochronę jednego review od globalnej blokady.
 
-**Blocked by:** [08 — CLI do uruchamiania scenariuszy](08-cli-verify.md), [10 — Przerwanie i wznowienie procesu w scenariuszu](10-restart-procesu.md)
+**Blocked by:** [10 — Przerwanie i wznowienie procesu w scenariuszu](10-restart-procesu.md)
 
 **[Historyjki ze specyfikacji](../spec.md)** — 33, 34
 

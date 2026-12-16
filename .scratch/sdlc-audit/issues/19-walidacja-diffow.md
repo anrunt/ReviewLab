@@ -4,9 +4,9 @@ Status: ready-for-agent
 
 **Etap 3** — Deterministyczna weryfikacja silnika
 
-**What to build:** Na rzeczywistych plikach i z użyciem Git agent sprawdza poprawność propozycji naprawy w raporcie. Każdy przypadek zachowuje oryginalną zawartość snapshotu.
+**What to build:** Na rzeczywistych plikach i z użyciem Git agent sprawdza poprawność propozycji naprawy w raporcie. Każdy przypadek zachowuje oryginalną zawartość snapshotu. Warianty diffu można sprawdzić bezpośrednio przez `validateReviewPatch`. Pełny przebieg z Pi jest potrzebny tam, gdzie sprawdzamy wpływ błędu na rozmowę i limit korekt.
 
-**Blocked by:** [08 — CLI do uruchamiania scenariuszy](08-cli-verify.md)
+**Blocked by:** [07 — Deterministyczne wykonanie pełnego review](07-pelne-review.md)
 
 **[Historyjki ze specyfikacji](../spec.md)** — 37, 38
 
