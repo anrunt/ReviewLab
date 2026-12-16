@@ -1,10 +1,10 @@
 # 34: Blokada scalania PR-a bez pomyślnego `pnpm check`
 
-Status: ready-for-agent
+Status: done
 
 **Etap 1** — Statyczne zabezpieczenia jakości
 
-**What to build:** W ustawieniach GitHuba dla `anrunt/ReviewLab` wymagaj wyniku zadania `check` z workflow `Project checks` przed scaleniem PR-a. Zadanie uruchamia `pnpm check`.
+**What to build:** W ustawieniach GitHuba dla `anrunt/ReviewLab` na gałęzi `feature/automatic-review` wymagaj wyniku zadania `check` z workflow `Project checks` przed scaleniem PR-a. Zadanie uruchamia `pnpm check`.
 
 **Blocked by:** [05 — Automatyczna weryfikacja w CI i pre-commit](05-ci-i-pre-commit.md)
 
@@ -12,10 +12,19 @@ Status: ready-for-agent
 
 ## Kryteria akceptacji
 
-- [ ] Aktywna reguła GitHuba obejmuje `master` oraz `feature/automatic-review`, dopóki ta druga gałąź służy do integracji zmian. Przed włączeniem reguły potwierdzono, że PR-y do obu gałęzi uruchamiają `check` z GitHub Actions.
-- [ ] Brak wyniku dla aktualnej wersji PR-a, trwające sprawdzanie lub błąd `pnpm check` blokują scalenie również dla właściciela repozytorium. Pominięcie lokalnego hooka nie pozwala ominąć reguły.
-- [ ] Po poprawce GitHub ponownie uruchamia sprawdzanie. Sukces usuwa blokadę wynikającą z tej reguły. Zmiana nie wymaga dodatkowego zatwierdzenia przez recenzenta.
+- [x] Aktywna reguła GitHuba obejmuje `feature/automatic-review`. Przed włączeniem potwierdzono, że PR do tej gałęzi uruchamia `check` z GitHub Actions. Wdrożenie reguły na `master` zostało odłożone do integracji całego Automatic Review.
+- [x] Brak wyniku dla aktualnej wersji PR-a, trwające sprawdzanie lub błąd `pnpm check` blokują scalenie również dla właściciela repozytorium. Pominięcie lokalnego hooka nie pozwala ominąć reguły.
+- [x] Po poprawce GitHub ponownie uruchamia sprawdzanie. Sukces usuwa blokadę wynikającą z tej reguły. Zmiana nie wymaga dodatkowego zatwierdzenia przez recenzenta.
 
 ## Dowód wykonania
 
 Zapisz zakres aktywnej reguły, nazwę wymaganego zadania i jego źródło. Na tym samym próbnym PR-ze pokaż blokadę po błędzie i jej ustąpienie po poprawce. Dołącz odnośniki do obu przebiegów CI i potwierdzenie stanu scalania na GitHubie. Zamknij próbny PR bez scalania.
+
+## Comments
+
+Zamknięte po weryfikacji na [próbnym PR #11](https://github.com/anrunt/ReviewLab/pull/11). [Aktywna reguła](https://github.com/anrunt/ReviewLab/rules/29739933) dotyczy tylko `feature/automatic-review` i wymaga `check` z GitHub Actions (`Project checks`, aplikacja `github-actions`, ID 15368). Lista wyjątków jest pusta, także dla właściciela. Nie wymagamy dodatkowej recenzji.
+
+- `IN_PROGRESS` i [`FAILURE` po celowym błędzie typu](https://github.com/anrunt/ReviewLab/actions/runs/49912279129/job/153828429612): GitHub raportował `BLOCKED`.
+- [`SUCCESS` po poprawce](https://github.com/anrunt/ReviewLab/actions/runs/49912432411/job/153828981168): GitHub raportował `CLEAN` / `MERGEABLE`.
+
+Próbny PR zamknięto bez scalania. `master` pozostaje bez zmian zgodnie z decyzją właściciela; ochrona tej gałęzi jest poza zakresem zamknięcia tego zadania.
