@@ -625,7 +625,8 @@ function getReportRejectionLimitEntryId(state: Readonly<ReviewState> | null | un
 async function readReportRejectionError(conversation: Conversation, entryId: EntryId, context: Context) {
   const entry = await conversation.commit((tx) => tx.entry(ToolResultEntry, entryId), context).catch(() => undefined);
   const diagnostic = entry?.data?.diagnostics.findLast(({ code }) => isReportRejectionCode(code));
-  const detail = diagnostic && stripVTControlCharacters(diagnostic.message.split("\n\nReceived arguments:\n", 1)[0]).trim();
+  const diagnosticMessage = diagnostic?.message.split("\n\nReceived arguments:\n", 1)[0];
+  const detail = diagnosticMessage === undefined ? undefined : stripVTControlCharacters(diagnosticMessage).trim();
 
   const message = "The review report was rejected after one correction.";
 
