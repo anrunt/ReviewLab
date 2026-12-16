@@ -7,7 +7,9 @@
     "dev": "tsx --env-file-if-exists=.env apps/cli/src/cli.ts",
     "lint": "oxlint . --max-warnings 0",
     "lint:fix": "oxlint . --fix --max-warnings 0",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx tools/test.ts",
+    "check": "pnpm run lint && pnpm run typecheck && pnpm run test"
   },
   "keywords": [],
   "author": "",
