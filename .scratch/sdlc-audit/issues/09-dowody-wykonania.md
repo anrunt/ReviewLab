@@ -25,11 +25,17 @@ Zachować standardowy wynik sukcesu i kontrolowanej porażki `review:success` wr
 
 W [review:success](../../../packages/reviewer/test/review-success.test.ts) druga odpowiedź `fauxProvider` zapamiętuje ostatnią wiadomość otrzymaną przez model. Asercje wykonuje po analizie sam test. Dzięki temu rozbieżność w odczycie pliku trafia do `node:test` jako konkretna porażka asercji. Pi przechwytywał wyjątki rzucane w funkcji odpowiedzi i silnik zwracał `MODEL_ERROR`.
 
-Polecenie odtworzenia z katalogu głównego repozytorium (Node v25.8.0)
+### Uruchomienie z katalogu głównego
 
 ```sh
-node --import tsx --test --test-name-pattern='^review:success$' packages/reviewer/test/review-success.test.ts
+pnpm test review:success
+pnpm test review:
+pnpm check
 ```
+
+Po włączeniu [polecenia z zadania 08](08-skill-verify.md) na Node 25.8.0 pierwsze dwa wywołania uruchomiły po jednym `review:success`. Na tej gałęzi to jedyny scenariusz grupy. Literówka w `pnpm test review:sucess` dała kod 1 i komunikat o braku dopasowania.
+
+### Pierwotne próby diagnostyki
 
 W obu próbach tymczasowo oznaczono token GitHuba (`AUDIT09_TOKEN`), nagłówek odpowiedzi `x-audit-probe` (`AUDIT09_HEADER`), treść pliku (`0 AUDIT09_CODE\n`), opis PR-a (`AUDIT09_PR`), prompt systemowy (`AUDIT09_PROMPT`) i podsumowanie raportu (`AUDIT09_REPORT`). Przeszukanie połączonych stdout i stderr z obu uruchomień dało zero wystąpień znaczników, `authorization`, `x-audit-probe` i `application/vnd.github`. Porównania danych PR-a, treści pliku, promptu i raportu przekazują do asercji wyłącznie wynik logiczny.
 
