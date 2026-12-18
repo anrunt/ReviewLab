@@ -205,8 +205,8 @@ Tickety 01–30 i 34 obejmują bieżący plan. Tickety 31–33 mają status `nee
 | --- | --- |
 | `pnpm check` | Pełna weryfikacja projektu. |
 | `pnpm test` | Wszystkie testy, w tym scenariusze z Pi. |
-| `node --import tsx --test <pliki>` | Testy ze wskazanych plików. |
-| `node --import tsx --test --test-name-pattern='^review:success$' <plik>` | Pojedynczy scenariusz w wybranym pliku. Filtr `'^snapshot:'` wybiera grupę we wskazanych plikach. |
+| `pnpm test review:success` | Jeden test o dokładnie podanej nazwie. Nazwę ze spacjami ujmujemy w cudzysłów. |
+| `pnpm test review:` | Wszystkie testy z podanym prefiksem we wszystkich plikach. Końcowy dwukropek oznacza grupę, np. `snapshot:` lub `patch:`. |
 | `pnpm issues list [feature]` | Wykryte funkcjonalności i ich zadania, opcjonalnie zawężone do jednej. |
 | `pnpm issues show <feature> <NN>` | Pojedynczy ticket, odnośnik do specyfikacji i zależności. |
 | `pnpm issues ready [feature]` | Zadania dla agenta ze spełnionymi zależnościami. |
@@ -214,7 +214,7 @@ Tickety 01–30 i 34 obejmują bieżący plan. Tickety 31–33 mają status `nee
 | `pnpm issues graph <feature>` | Graf zależności i możliwe grupy pracy równoległej. |
 | `pnpm issues validate` | Spójność danych i diagnostyka uszkodzonych relacji. |
 
-Skill `$verify` opisuje wyszukiwanie testów w repozytorium i dobór poleceń. Po użyciu filtra agent sprawdza nazwy wykonanych testów. Node może zwrócić kod 0 i pokazać sam plik, gdy filtr nie pasuje do żadnego przypadku. Taki wynik nie potwierdza wykonania scenariusza.
+Skill `$verify` prowadzi agenta od wyszukania definicji do uruchomienia `pnpm test` i sprawdzenia poprawki. Nazwa jest dosłowna. Skrypt wykrywa pliki automatycznie i sprawdza wyniki przekazane przez `node:test`. Zaliczenie samego pliku nie potwierdza wykonania testu. Brak dopasowania, niejednoznaczna dokładna nazwa, pominięcie, TODO lub błąd wykonania kończą polecenie kodem różnym od zera. Po błędzie wyboru agent sprawdza aktualne definicje i ponawia próbę.
 
 Polecenia `pnpm issues` udostępniają `--json`. Kod wyjścia rozróżnia sukces i porażkę. Poprawna pusta lista gotowych zadań jest dozwolona.
 

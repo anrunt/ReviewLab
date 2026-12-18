@@ -25,7 +25,21 @@ Chronologia demonstracji zawiera dwa różne PID-y, wspólny identyfikator revie
 
 [Demonstracja review:crash-after-report](../../../packages/reviewer/test/review-restart.test.ts) uruchamia ten sam plik w dwóch procesach Node. GitHub i model używają syntetycznych odpowiedzi. Silnik, pi-durable i SQLite działają bez zmian.
 
-Polecenie `node --import tsx --test --test-name-pattern='^review:crash-after-report$' packages/reviewer/test/review-restart.test.ts` zaliczyło 1/1 testów. Oba procesy korzystały z UUID `c81c63c7-253a-4895-8bc4-696c1e14b100` i katalogu domowego `/tmp/review-restart-VTw2DR`.
+### Uruchomienie z katalogu głównego
+
+```sh
+pnpm test review:crash-after-report
+pnpm test review:
+pnpm check
+```
+
+Po włączeniu [polecenia z zadania 08](08-skill-verify.md) na Node 25.8.0 dokładna nazwa uruchomiła jeden scenariusz. Dla review `0347c5b9-ef47-426d-a4b4-3b0e55a7d821` proces 27980 potwierdził zapis raportu i zakończył się przez `SIGKILL`. Proces 28053 odzyskał ten sam raport bez ostrzeżeń i zakończył się kodem 0. Sterownik usunął katalog scenariusza.
+
+Prefiks `review:` uruchomił po jednym `review:crash-after-report` i `review:success`. Literówka w `pnpm test review:crash-after-reprot` dała kod 1 i komunikat o braku dopasowania.
+
+### Pierwotna próba przerwania i wznowienia
+
+Oba procesy korzystały z UUID `c81c63c7-253a-4895-8bc4-696c1e14b100` i katalogu domowego `/tmp/review-restart-VTw2DR`.
 
 1. PID 30707 uruchomił `runReview`. W `ToolTask.afterTool` po `submit_review_report` odczyt z `ReviewDoc` potwierdził zgodność raportu ze wzorcem i `reportToolResultId === null`. Proces wysłał potwierdzenie i czekał przed zakończeniem rozmowy.
 2. Sterownik sprawdził wiadomość, wysłał `SIGKILL` i potwierdził `code=null signal=SIGKILL`. Powrót z `runReview`, także ze statusem `interrupted`, oznaczałby błąd demonstracji.
