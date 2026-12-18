@@ -30,3 +30,5 @@ Zamknięte po weryfikacji na [próbnym PR #11](https://github.com/anrunt/ReviewL
 Próbny PR zamknięto bez scalania. `master` pozostaje bez zmian zgodnie z decyzją właściciela; ochrona tej gałęzi jest poza zakresem zamknięcia tego zadania.
 
 Po odrzuceniu bezpośredniego pushu właściciel zdecydował, że administratorzy mogą wysyłać drobne zmiany bez PR-a. Odczyt reguły po zmianie potwierdził jeden wyjątek dla roli administratora (`RepositoryRole`, ID 5, tryb `always`). Obejmuje on również scalanie PR-ów. Zakres gałęzi i wymagane zadanie pozostały bez zmian. [Workflow](../../../.github/workflows/check.yml) uruchamia się dla `push` bez filtrów oraz dla `pull_request`.
+
+W kolejnej zmianie ograniczono `push` do `master` i `feature/automatic-review`, żeby aktualizacja zwykłej gałęzi roboczej z otwartym PR-em uruchamiała tylko `pull_request`. Nowy przebieg dla tego samego PR-a anuluje poprzedni, jeśli jeszcze trwa. Reguła ochrony i wyjątek dla administratorów pozostały bez zmian.

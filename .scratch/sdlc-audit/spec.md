@@ -100,7 +100,7 @@ Tickety 01–30 i 34 obejmują bieżący plan. Tickety 31–33 mają status `nee
 5. Jako agent chcę uruchomić istniejące testy z katalogu głównego, żeby nie wyszukiwać ręcznie plików testowych.
 6. Jako programista chcę uzyskać jeden wiarygodny wynik sprawdzenia projektu, żeby wiedzieć, czy mogę przekazać zmianę do review.
 7. Jako nowy programista chcę odtworzyć sprawdzenia na świeżym checkoutcie, żeby nie zależały od prywatnej konfiguracji autora.
-8. Jako właściciel repozytorium chcę, żeby GitHub Actions uruchamiało `pnpm check` po każdym pushu i dla PR-ów, nawet po pominięciu lokalnego hooka. Na chronionej gałęzi wymagam pomyślnego wyniku z wyjątkiem administratorów, którzy mogą wysłać drobną zmianę bez PR-a lub ominąć kontrolę przy scalaniu.
+8. Jako właściciel repozytorium chcę, żeby GitHub Actions uruchamiało `pnpm check` dla PR-ów oraz po pushu na `master` lub `feature/automatic-review`, nawet po pominięciu lokalnego hooka. Na chronionej gałęzi wymagam pomyślnego wyniku z wyjątkiem administratorów, którzy mogą wysłać drobną zmianę bez PR-a lub ominąć kontrolę przy scalaniu.
 9. Jako agent czytający decyzje architektoniczne chcę poznać rzeczywiste zachowanie strumienia modelu, żeby nie odtwarzać usuniętej warstwy.
 
 ### Etap 2 — Scenariusze w node:test i skill $verify
