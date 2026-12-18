@@ -1,0 +1,382 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { Message } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { create } from "tar";
+import { ReviewConversation } from "../src/conversation.js";
+import { generateReviewId, resumeReview, runReview } from "../src/index.js";
+import { getReviewPaths } from "../src/review-paths.js";
+import { ReviewDoc } from "../src/review-state.js";
+
+const headText = "needle first\nsecond\nlast needle\n";
+
+const filePath = "changed.txt";
+
+const stablePath = "unchanged.txt";
+
+const baseSha = "a".repeat(40);
+
+const headSha = "b".repeat(40);
+
+const mergeSha = "c".repeat(40);
+
+const baseText = "merge base text\n";
+
+const outsideText = "synthetic outside marker\n";
+
+const report = { summary: "Checked the synthetic snapshot.", findings: [], limitations: "" };
+
+const readTool = "read_repo_snapshot_file";
+
+const searchTool = "search_repo_snapshot_text";
+
+test("snapshot:download", async (t) => {
+  const scenario = await createScenario(t);
+
+  scenario.faux.setResponses([async () => {
+    await assertSnapshot(scenario.snapshotPath);
+
+    return submitReport();
+  }]);
+
+  const result = await runReview(scenario.options);
+
+  assert.equal(result.status, "completed");
+  assert.deepEqual(scenario.archiveRefs, [headSha]);
+  assert.equal(scenario.faux.state.callCount, 1);
+  t.diagnostic(`archive ref=${headSha}; files=${filePath},${stablePath}; head content unchanged; model calls=1`);
+});
+
+test("snapshot:interrupted-download", async (t) => {
+  const scenario = await createScenario(t);
+  const controller = new AbortController();
+  const remainingPath = join(scenario.snapshotPath, stablePath);
+  const partialPath = join(scenario.snapshotPath, filePath);
+  const abandonedPath = join(scenario.snapshotPath, "abandoned.txt");
+  let notifyPending: ((release: fs.NoParamCallback) => void) | undefined;
+
+  const pending = new Promise<fs.NoParamCallback>((resolve) => {
+    notifyPending = resolve;
+  });
+
+  const open = fs.open;
+
+  const gate = t.mock.method(fs, "open", (
+    path: fs.PathLike,
+    flags: fs.OpenMode,
+    mode: fs.Mode | undefined,
+    callback: (error: NodeJS.ErrnoException | null, fd: number) => void,
+  ) => {
+    if (path === remainingPath) {
+      assert.ok(notifyPending);
+      notifyPending((error) => callback(error, -1));
+
+      return;
+    }
+
+    open(path, flags, mode, callback);
+  });
+
+  const first = runReview({ ...scenario.options, signal: AbortSignal.any([controller.signal, scenario.options.signal]) });
+  let release: fs.NoParamCallback | undefined;
+
+  try {
+    release = await Promise.race([
+      pending,
+      first.then((result) => assert.fail(`Review returned before partial extraction: ${JSON.stringify(result)}`)),
+    ]);
+
+    for (;;) {
+      scenario.options.signal.throwIfAborted();
+      const contents = await readFile(partialPath, "utf8").catch(() => undefined);
+
+      if (contents === headText) {
+        break;
+      }
+
+      await delay(5, undefined, { signal: scenario.options.signal });
+    }
+
+    await assert.rejects(readFile(remainingPath), { code: "ENOENT" });
+    await writeFile(abandonedPath, "must not survive another extraction");
+  } finally {
+    controller.abort();
+    release?.(Object.assign(new Error("Fixture interrupted the pending write"), { code: "ABORT_ERR" }));
+    gate.mock.restore();
+  }
+
+  assert.equal((await first).status, "interrupted");
+  assert.equal(scenario.faux.state.callCount, 0);
+  assert.deepEqual(scenario.archiveRefs, [headSha]);
+  assert.deepEqual((await readdir(scenario.snapshotPath)).sort(), ["abandoned.txt", filePath]);
+  scenario.faux.setResponses([async () => {
+    await assertSnapshot(scenario.snapshotPath);
+
+    return submitReport();
+  }]);
+
+  const result = await resumeReview(scenario.options);
+
+  assert.equal(result.status, "completed");
+  assert.deepEqual(scenario.archiveRefs, [headSha, headSha]);
+  assert.equal(scenario.faux.state.callCount, 1);
+  t.diagnostic("first unpack stopped after changed.txt, before unchanged.txt; resume removed abandoned.txt and unpacked both files from the same head SHA");
+});
+
+test("snapshot:missing", async (t) => {
+  const scenario = await createScenario(t);
+
+  const review = await ReviewConversation.create(
+    scenario.options.reviewId,
+    { owner: "owner", repo: "example", pullRequest: scenario.pr, files: [], mergeBaseSha: mergeSha, systemPrompt: "Check snapshot." },
+    scenario.options.githubToken,
+    scenario.options.signal,
+  );
+
+  try {
+    await review.conversation.commit(async (tx) => {
+      const state = await tx.doc(ReviewDoc, review.conversation.id);
+
+      state.stage = "snapshot_ready";
+    }, BACKGROUND_CONTEXT);
+  } finally {
+    await review.close();
+  }
+
+  const result = await resumeReview(scenario.options);
+
+  assert.equal(result.status, "failed");
+  assert.equal(result.error.code, "SNAPSHOT_FAILED");
+  assert.equal(scenario.faux.state.callCount, 0);
+  assert.deepEqual(scenario.archiveRefs, []);
+  t.diagnostic("missing snapshot -> SNAPSHOT_FAILED; model calls=0; archive requests=0");
+});
+
+test("snapshot:read-range", async (t) => {
+  const scenario = await createScenario(t);
+
+  await inspectTools(scenario, [
+    { name: "list_repo_snapshot_files", args: {}, output: filePath + "\n" + stablePath },
+    { name: readTool, args: { filePath, range: { startLine: 2, endLine: 3 } }, output: "2 | second\n3 | last needle" },
+    { name: readTool, args: { filePath, range: { startLine: 3, endLine: 4 } }, error: /Line 4 is outside the file, which has 3 lines/ },
+  ]);
+
+  t.diagnostic("read lines 2–3 with original numbering; line 4 correctly rejected");
+});
+
+test("snapshot:search", async (t) => {
+  const scenario = await createScenario(t);
+
+  const matches = [
+    { filePath, lineNumber: 1, line: "needle first" },
+    { filePath, lineNumber: 3, line: "last needle" },
+  ];
+
+  await inspectTools(scenario, [
+    { name: searchTool, args: { searchText: "needle" }, output: JSON.stringify({ matches }) },
+    { name: searchTool, args: { searchText: "unmatched literal" }, output: '{"matches":[]}' },
+    { name: searchTool, args: { searchText: "two\nlines" }, error: /single line/ },
+  ]);
+
+  t.diagnostic("ripgrep matches at changed.txt:1 and :3, empty successful search, multiline input error");
+});
+
+test("snapshot:path-validation", async (t) => {
+  const scenario = await createScenario(t);
+  const marker = "boundary.txt";
+  const outsidePath = join(scenario.snapshotPath, "..", marker);
+
+  await inspectTools(scenario, [
+    { name: readTool, args: { filePath }, output: headText },
+    { name: readTool, args: { filePath: outsidePath }, error: /must be relative/ },
+    { name: readTool, args: { filePath: "../" + marker }, error: /must stay within/ },
+    { name: readTool, args: { filePath: "boundary-link.txt" }, error: /must stay within/ },
+  ], async () => {
+    await writeFile(outsidePath, outsideText);
+    await symlink(outsidePath, join(scenario.snapshotPath, "boundary-link.txt"));
+  });
+
+  t.diagnostic("ordinary relative file accessible; out-of-root absolute, parent and symlink reads return errors without fixture content");
+});
+
+test("snapshot:merge-base", async (t) => {
+  const scenario = await createScenario(t);
+
+  await inspectTools(scenario, [
+    { name: "read_merge_base_file", args: { filePath }, output: baseText },
+  ]);
+
+  assert.deepEqual(scenario.contentRefs, [mergeSha]);
+  assert.deepEqual(scenario.archiveRefs, [headSha]);
+  t.diagnostic(`content ref=${mergeSha}; one archive ref=${headSha}; returned historical text, not the current base text`);
+});
+
+type Scenario = Awaited<ReturnType<typeof createScenario>>;
+
+type ToolProbe = {
+  name: string;
+  args: Record<string, string | { startLine: number; endLine: number }>;
+} & ({ output: string; error?: never } | { error: RegExp; output?: never });
+
+async function inspectTools(scenario: Scenario, probes: ToolProbe[], prepare?: () => Promise<void>) {
+  const responses: Parameters<typeof scenario.faux.setResponses>[0] = [];
+
+  for (const [index, probe] of probes.entries()) {
+    responses.push(async ({ messages }) => {
+      const previous = probes[index - 1];
+
+      if (previous) {
+        assertToolResult(previous, messages.at(-1));
+      } else {
+        await prepare?.();
+      }
+
+      return fauxAssistantMessage(fauxToolCall(probe.name, probe.args), { stopReason: "toolUse" });
+    });
+  }
+
+  responses.push(({ messages }) => {
+    const probe = probes.at(-1);
+
+    assert.ok(probe);
+    assertToolResult(probe, messages.at(-1));
+
+    return submitReport();
+  });
+  scenario.faux.setResponses(responses);
+  const result = await runReview(scenario.options);
+
+  assert.deepEqual(result, { status: "completed", reviewId: scenario.options.reviewId, report, warnings: [] });
+  assert.equal(scenario.faux.state.callCount, probes.length + 1);
+}
+
+function assertToolResult(probe: ToolProbe, message: Message | undefined) {
+  assert.equal(message?.role, "toolResult");
+  assert.equal(message.toolName, probe.name);
+
+  if (probe.error) {
+    assert.equal(message.isError, true);
+    const diagnostic = JSON.stringify(message.content);
+
+    assert.match(diagnostic, probe.error);
+    assert.ok(!diagnostic.includes(outsideText.trim()));
+
+    return;
+  }
+
+  assert.equal(message.isError, false);
+  assert.deepEqual(message.content, [{ type: "text", text: probe.output }]);
+}
+
+async function assertSnapshot(snapshotPath: string) {
+  assert.deepEqual((await readdir(snapshotPath)).sort(), [filePath, stablePath]);
+  assert.equal(await readFile(join(snapshotPath, filePath), "utf8"), headText);
+  assert.equal(await readFile(join(snapshotPath, stablePath), "utf8"), "same at both refs\n");
+}
+
+function submitReport() {
+  return fauxAssistantMessage(fauxToolCall("submit_review_report", report), { stopReason: "toolUse" });
+}
+
+async function createScenario(t: TestContext) {
+  const home = await mkdtemp(join(tmpdir(), "review-snapshot-"));
+  const previousHome = process.env.HOME;
+
+  process.env.HOME = home;
+  t.after(async () => {
+    if (previousHome === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = previousHome;
+    }
+
+    await rm(home, { recursive: true, force: true });
+  });
+  assert.equal(homedir(), home);
+  const archiveRoot = "owner-example-commit";
+
+  await mkdir(join(home, archiveRoot));
+  await writeFile(join(home, archiveRoot, filePath), headText);
+  await writeFile(join(home, archiveRoot, stablePath), "same at both refs\n");
+  const archive = await create({ cwd: home, gzip: true }, [archiveRoot]).concat();
+  const reviewId = generateReviewId();
+
+  const options = {
+    reviewId, githubToken: "synthetic-github-token", signal: AbortSignal.timeout(30_000),
+    owner: "owner", repo: "example", prNumber: 1, systemPrompt: "Check the synthetic snapshot.",
+  };
+
+  const repo = { name: "example", owner: { login: "owner" } };
+
+  const pr = {
+    number: 1, html_url: "https://github.com/owner/example/pull/1", title: "Synthetic file change", body: null,
+    base: { repo, sha: baseSha }, head: { repo, sha: headSha }, changed_files: 1, additions: 3, deletions: 1,
+  };
+
+  const file = { filename: filePath, sha: headSha, status: "modified", additions: 3, deletions: 1, changes: 4 };
+  const diff = `diff --git a/${filePath} b/${filePath}\n--- a/${filePath}\n+++ b/${filePath}\n@@ -1 +1,3 @@\n-old\n${headText.trimEnd().split("\n").map((line) => "+" + line).join("\n")}\n`;
+  const api = "https://api.github.com/repos/owner/example";
+  const archiveRefs: string[] = [];
+  const contentRefs: string[] = [];
+  const unexpected: string[] = [];
+
+  t.after(() => assert.deepEqual(unexpected, []));
+  t.mock.method(globalThis, "fetch", async (url: string, request: RequestInit) => {
+    const { origin, pathname, searchParams } = new URL(url);
+    const endpoint = origin + decodeURIComponent(pathname);
+
+    if (request.method === "GET") {
+      if (endpoint === api + "/pulls/1") {
+        if (new Headers(request.headers).get("accept") === "application/vnd.github.diff") {
+          return new Response(diff, { headers: { "content-type": "application/vnd.github.diff; charset=utf-8" } });
+        }
+
+        return Response.json(pr);
+      }
+
+      if (endpoint === api + "/pulls/1/files") {
+        return Response.json([file]);
+      }
+
+      if (endpoint === api + "/compare/" + baseSha + "..." + headSha) {
+        return Response.json({ merge_base_commit: { sha: mergeSha } });
+      }
+
+      if (endpoint.startsWith(api + "/tarball/")) {
+        archiveRefs.push(endpoint.slice((api + "/tarball/").length));
+
+        return new Response(new Uint8Array(archive), { headers: { "content-type": "application/gzip" } });
+      }
+
+      if (endpoint === api + "/contents/" + filePath) {
+        const ref = searchParams.get("ref") ?? "";
+        const content = ref === mergeSha ? baseText : "different current base content\n";
+
+        contentRefs.push(ref);
+
+        return Response.json({ type: "file", encoding: "base64", content: Buffer.from(content).toString("base64"), size: Buffer.byteLength(content) });
+      }
+    }
+
+    unexpected.push(endpoint);
+
+    throw new Error("Unexpected synthetic request");
+  });
+  const faux = fauxProvider({ provider: "openai", models: [{ id: "gpt-6.1-sol", reasoning: true }] });
+  const register = ModelRuntime.prototype.registerNativeProvider;
+
+  t.mock.method(ModelRuntime.prototype, "registerNativeProvider", function (this: ModelRuntime) {
+    register.call(this, faux.provider);
+  });
+  t.mock.method(ModelRuntime.prototype, "listCredentials", async () => [{ providerId: "openai", type: "oauth" }]);
+  t.mock.method(ModelRuntime.prototype, "getAuth", async () => ({ source: "OAuth", auth: {} }));
+
+  return { options, pr, archiveRefs, contentRefs, faux, snapshotPath: getReviewPaths(reviewId).snapshotPath };
+}
