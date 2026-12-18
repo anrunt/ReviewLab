@@ -67,6 +67,9 @@ function registerScenarios() {
       assert.equal(last?.role, "toolResult");
       assert.equal(last.toolName, "submit_review_report");
       assert.equal(last.isError, true);
+      const feedback = last.content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
+
+      assert.match(feedback, /summary: .*>=1 character/i);
 
       return submission(report);
     }]);
