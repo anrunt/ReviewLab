@@ -20,5 +20,12 @@ możesz dodać do niego `pnpm check`. Aby cofnąć instalację, usuń lokalne
 ustawienie poleceniem `git config --local --unset core.hooksPath`, o ile
 nadal ma wartość `.githooks`.
 
-GitHub Actions uruchamia tę samą komendę przy utworzeniu lub aktualizacji PR-a.
-Pominięcie lokalnego hooka nie pomija sprawdzania na GitHubie.
+GitHub Actions uruchamia `pnpm check` po pushu na dowolną gałąź lub tag
+oraz przy otwarciu, ponownym otwarciu lub aktualizacji kodu PR-a.
+Push na gałąź otwartego PR-a w tym repozytorium może uruchomić dwa
+sprawdzenia. Pominięcie lokalnego hooka nie wyłącza CI.
+
+Na `feature/automatic-review` [reguła GitHuba](https://github.com/anrunt/ReviewLab/rules/29739933)
+wymaga pomyślnego wyniku zadania `check`. Administratorzy repozytorium
+mogą ominąć tę regułę przy bezpośrednim pushu i scalaniu PR-a.
+Po bezpośrednim pushu błąd CI nie cofa przyjętych zmian.
