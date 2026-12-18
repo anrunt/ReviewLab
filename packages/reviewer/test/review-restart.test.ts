@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test, type TestContext } from "node:test";
@@ -9,37 +9,56 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { defineExtension, Harness, hook, ToolTask } from "@earendil-works/pi-durable";
 import { create } from "tar";
-import { generateReviewId, resumeReview, reviewIdSchema, runReview, type ReviewId, type ReviewReport } from "../src/index.js";
+import { generateReviewId, resumeReview, retryReview, reviewIdSchema, runReview, type ReviewId, type ReviewReport } from "../src/index.js";
+import { ReviewConversation } from "../src/conversation.js";
 import { getReviewPaths } from "../src/review-paths.js";
 import { ReviewDoc } from "../src/review-state.js";
 
 const report: ReviewReport = { summary: "The updated greeting is correct.", findings: [], limitations: "" };
 
+const originalPrompt = "Submit a report.";
+
+type StartMode = "start" | "start-before-report";
+
+type ResumeMode = "resume" | "continue" | "cleanup" | "resume-offline" | "preserve";
+
 const mode = process.argv[2];
 
-if (mode === "start" || mode === "resume") {
+type RetryMode = "retry-error" | "retry-completed";
+
+if (mode === "retry-error" || mode === "retry-completed") {
+  await runRetryWorker(mode, reviewIdSchema.parse(process.argv[3]));
+} else if (mode === "start" || mode === "start-before-report" || mode === "resume" || mode === "continue" || mode === "cleanup" || mode === "resume-offline" || mode === "preserve") {
   await runWorker(mode, reviewIdSchema.parse(process.argv[3]));
 } else {
-  test("review:crash-after-report", async (t) => {
-    const home = await mkdtemp(join(tmpdir(), "review-restart-"));
-    const reviewId = generateReviewId();
-
-    try {
-      const first = await runProcess(t, "start", home, reviewId);
-      const second = await runProcess(t, "resume", home, reviewId);
-
-      assert.notEqual(first, second);
-    } finally {
-      await rm(home, { recursive: true, force: true });
-      t.diagnostic("Removed scenario directory");
-    }
-  });
+  test("review:crash-after-report", (t) => runRecovery(t, "start", "resume"));
+  test("review:resume", (t) => runRecovery(t, "start-before-report", "continue"));
+  test("review:cleanup-failure", (t) => runRecovery(t, "start", "cleanup"));
+  test("review:resume-without-model-access", (t) => runRecovery(t, "start", "resume-offline"));
+  test("review:resume-preserves-input", (t) => runRecovery(t, "start-before-report", "preserve"));
+  test("review:retry-model-error", (t) => runRetry(t, "retry-error"));
+  test("review:retry-completed", (t) => runRetry(t, "retry-completed"));
 }
 
-async function runProcess(t: TestContext, mode: "start" | "resume", home: string, reviewId: ReviewId) {
+async function runRecovery(t: TestContext, start: StartMode, resume: ResumeMode) {
+  const home = await mkdtemp(join(tmpdir(), "review-restart-"));
+  const reviewId = generateReviewId();
+
+  try {
+    const first = await runProcess(t, start, home, reviewId);
+    const second = await runProcess(t, resume, home, reviewId);
+
+    assert.notEqual(first, second);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+    t.diagnostic("Removed scenario directory");
+  }
+}
+
+async function runProcess(t: TestContext, mode: StartMode | ResumeMode | RetryMode, home: string, reviewId: ReviewId) {
   const child = fork(import.meta.filename, [mode, reviewId], {
     execArgv: ["--import", "tsx"],
-    env: { HOME: home, PATH: process.env.PATH },
+    env: { HOME: home, PATH: process.env.PATH, REVIEW_PROMPT: mode === "preserve" ? "Different prompt" : originalPrompt },
   });
 
   const closed = once(child, "close");
@@ -61,20 +80,30 @@ async function runProcess(t: TestContext, mode: "start" | "resume", home: string
     const [message] = confirmation;
     assert.ok(child.pid);
 
-    if (mode === "start") {
-      assert.deepEqual(message, { event: "report-saved", reviewId, report });
-      t.diagnostic("submit_review_report afterTool: ReviewDoc matches, tool result pending");
+    if (mode === "start" || mode === "start-before-report") {
+      const saved = mode === "start";
+
+      assert.deepEqual(message, { event: saved ? "report-saved" : "before-report", reviewId, report: saved ? report : null, calls: 1, downloads: 1 });
+      t.diagnostic(saved ? "Report committed; tool result pending" : "Snapshot read; report not saved");
       assert.ok(child.kill("SIGKILL"));
+    } else if (mode === "retry-error") {
+      assert.deepEqual(message, { statuses: ["MODEL_ERROR", "MODEL_ERROR", "completed"], callDeltas: [1, 0, 1], downloads: 1 });
+      t.diagnostic("Initial failure, resume, explicit retry: MODEL_ERROR, MODEL_ERROR, completed; model calls +1, +0, +1");
+    } else if (mode === "retry-completed") {
+      assert.deepEqual(message, { statuses: ["completed", "RETRY_NOT_ALLOWED", "completed"], callDeltas: [1, 0, 0], downloads: 1 });
+      t.diagnostic("Initial result, rejected retry, resume: model calls +1, +0, +0");
     } else {
-      assert.deepEqual(message, { status: "completed", reviewId, report, warnings: [] });
-      t.diagnostic("Resume completed with the same report and no warnings");
+      const calls = mode === "continue" || mode === "preserve" ? 1 : 0;
+
+      assert.deepEqual(message, { result: { status: "completed", reviewId, report, warnings: [] }, calls, downloads: 0 });
+      t.diagnostic(`Resume completed: model calls +${calls}, snapshot downloads +0, corrections +0`);
     }
 
     const [code, signal] = await closed;
 
     t.diagnostic(`${mode} pid=${child.pid} code=${code} signal=${signal}`);
     assert.ok(!deadline.aborted, `${mode} timed out before exit`);
-    assert.deepEqual([code, signal], mode === "start" ? [null, "SIGKILL"] : [0, null]);
+    assert.deepEqual([code, signal], mode.startsWith("start") ? [null, "SIGKILL"] : [0, null]);
 
     return child.pid;
   } finally {
@@ -87,34 +116,182 @@ async function runProcess(t: TestContext, mode: "start" | "resume", home: string
   }
 }
 
-async function runWorker(mode: "start" | "resume", reviewId: ReviewId) {
+async function runWorker(mode: StartMode | ResumeMode, reviewId: ReviewId) {
   assert.ok(process.send);
   assert.equal(homedir(), process.env.HOME);
   const options = { reviewId, githubToken: "synthetic-github-token", signal: new AbortController().signal };
 
-  if (mode === "resume") {
-    mock.method(globalThis, "fetch", async () => assert.fail("Unexpected HTTP request during resume"));
+  if (mode !== "start" && mode !== "start-before-report") {
+    const continuing = mode === "continue" || mode === "preserve";
+    const counters = { calls: 0, downloads: 0, http: 0 };
+    const model = mockModel(continuing ? "report" : "unavailable");
     const { databasePath, snapshotPath } = getReviewPaths(reviewId);
 
+    mock.method(globalThis, "fetch", async (url: string) => {
+      counters.http++;
+
+      if (new URL(url).pathname.includes("/tarball/")) {
+        counters.downloads++;
+      }
+
+      return Response.json({ title: "Different context", base: { sha: "c".repeat(40) }, head: { sha: "d".repeat(40) } });
+    });
     assert.ok((await stat(databasePath)).isFile());
     assert.ok((await stat(snapshotPath)).isDirectory());
+    const before = await readState(reviewId, options.githubToken);
+
+    assert.equal(before.report === null, continuing);
+    assert.equal(before.input.pullRequest.title, "Update greeting");
+    assert.equal(before.input.pullRequest.base.sha, "a".repeat(40));
+    assert.equal(before.input.pullRequest.head.sha, "b".repeat(40));
+    assert.equal(before.input.mergeBaseSha, "a".repeat(40));
+    assert.equal(before.input.systemPrompt, originalPrompt);
+
+    if (mode === "cleanup") {
+      const blocked = join(snapshotPath, "blocked");
+
+      await mkdir(blocked);
+      await writeFile(join(blocked, "keep"), "fixture");
+      await chmod(blocked, 0o500);
+
+      try {
+        const failedCleanup = await resumeReview(options);
+
+        assert.equal(failedCleanup.status, "completed");
+        assert.deepEqual(failedCleanup.report, report);
+        assert.deepEqual(failedCleanup.warnings.map(({ code }) => code), ["SNAPSHOT_CLEANUP_FAILED"]);
+        assert.deepEqual(await readState(reviewId, options.githubToken), before);
+      } finally {
+        await chmod(blocked, 0o700);
+      }
+    }
+
     const result = await resumeReview(options);
+    const after = await readState(reviewId, options.githubToken);
+
+    assert.deepEqual(after.input, before.input);
+    assert.equal(after.conversationId, before.conversationId);
+    assert.deepEqual(after.rejections, before.rejections);
+    assert.equal(counters.http, 0);
+    assert.equal(model.state.callCount, continuing ? 1 : 0);
+
+    if (continuing) {
+      assert.ok(model.systemPrompt?.includes(originalPrompt), model.systemPrompt);
+      assert.ok(!model.systemPrompt?.includes("Different prompt"));
+    } else {
+      assert.equal(model.authChecks, 0);
+    }
 
     await assert.rejects(stat(snapshotPath), { code: "ENOENT" });
-    process.send(result);
+    process.send({ result, calls: model.state.callCount, downloads: counters.downloads });
 
     return;
   }
 
-  await mockGitHub();
-  mockModel();
-  pauseAfterReport(reviewId);
-  const result = await runReview({ ...options, owner: "owner", repo: "example", prNumber: 1, systemPrompt: "Submit a report." });
+  const github = await mockGitHub();
+  const model = mockModel(mode === "start" ? "report" : "read");
+
+  pauseAtTool(reviewId, mode, () => ({ calls: model.state.callCount, downloads: github.downloads }));
+  const systemPrompt = process.env.REVIEW_PROMPT;
+
+  assert.ok(systemPrompt);
+  const result = await runReview({ ...options, owner: "owner", repo: "example", prNumber: 1, systemPrompt });
 
   assert.fail(`Review returned before the crash: ${result.status}`);
 }
 
-function pauseAfterReport(reviewId: ReviewId) {
+async function runRetry(t: TestContext, mode: RetryMode) {
+  const home = await mkdtemp(join(tmpdir(), "review-retry-"));
+
+  try {
+    await runProcess(t, mode, home, generateReviewId());
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+}
+
+async function runRetryWorker(mode: RetryMode, reviewId: ReviewId) {
+  assert.ok(process.send);
+  assert.equal(homedir(), process.env.HOME);
+  const github = await mockGitHub();
+  const model = mockModel(mode === "retry-error" ? "error" : "report");
+  const options = { reviewId, githubToken: "synthetic-github-token", signal: AbortSignal.timeout(30_000) };
+  const initial = await runReview({ ...options, owner: "owner", repo: "example", prNumber: 1, systemPrompt: originalPrompt });
+  const firstCalls = model.state.callCount;
+  const before = await readState(reviewId, options.githubToken);
+
+  assert.ok(before.requestId);
+  assert.equal(initial.reviewId, reviewId);
+
+  if (mode === "retry-error") {
+    assert.equal(initial.status, "failed");
+    assert.equal(initial.error.code, "MODEL_ERROR");
+    assert.equal(before.report, null);
+    const resumed = await resumeReview(options);
+    const resumedCalls = model.state.callCount;
+
+    assert.equal(resumed.status, "failed");
+    assert.equal(resumed.error.code, "MODEL_ERROR");
+    assert.equal(resumed.reviewId, reviewId);
+    assert.deepEqual(await readState(reviewId, options.githubToken), before);
+    model.allowReport();
+    const retried = await retryReview(options);
+    const retriedCalls = model.state.callCount;
+    const after = await readState(reviewId, options.githubToken);
+
+    assert.deepEqual(retried, { status: "completed", reviewId, report, warnings: [] });
+    assert.equal(after.conversationId, before.conversationId);
+    assert.deepEqual(after.input, before.input);
+    assert.ok(after.requestId);
+    assert.notEqual(after.requestId, before.requestId);
+    assert.deepEqual(after.report, report);
+    process.send({
+      statuses: [initial.error.code, resumed.error.code, retried.status],
+      callDeltas: [firstCalls, resumedCalls - firstCalls, retriedCalls - resumedCalls],
+      downloads: github.downloads,
+    });
+
+    return;
+  }
+
+  assert.deepEqual(initial, { status: "completed", reviewId, report, warnings: [] });
+  const retried = await retryReview(options);
+  const retriedCalls = model.state.callCount;
+
+  assert.equal(retried.status, "failed");
+  assert.equal(retried.error.code, "RETRY_NOT_ALLOWED");
+  assert.equal(retried.reviewId, reviewId);
+  assert.deepEqual(await readState(reviewId, options.githubToken), before);
+  const resumed = await resumeReview(options);
+
+  assert.deepEqual(resumed, initial);
+  assert.deepEqual(await readState(reviewId, options.githubToken), before);
+  process.send({
+    statuses: [initial.status, retried.error.code, resumed.status],
+    callDeltas: [firstCalls, retriedCalls - firstCalls, model.state.callCount - retriedCalls],
+    downloads: github.downloads,
+  });
+}
+
+async function readState(reviewId: ReviewId, githubToken: string) {
+  const review = await ReviewConversation.open(reviewId, githubToken);
+
+  try {
+    return {
+      conversationId: review.conversation.id,
+      requestId: review.state.requestId,
+      input: review.state.input,
+      report: review.state.report,
+      rejections: review.state.rejectedReportResultIds,
+    };
+  } finally {
+    await review.close();
+  }
+}
+
+function pauseAtTool(reviewId: ReviewId, mode: StartMode, counts: () => { calls: number; downloads: number }) {
+  const saved = mode === "start";
+  const tool = saved ? "submit_review_report" : "read_repo_snapshot_file";
   const open = Harness.open;
 
   mock.method(Harness, "open", (...args: Parameters<typeof open>) => {
@@ -125,16 +302,17 @@ function pauseAfterReport(reviewId: ReviewId) {
       name: "pause_after_report",
       hooks: [hook(ToolTask, {
         async afterTool(call, _result, api, context) {
-          if (call.name !== "submit_review_report") {
+          if (call.name !== tool) {
             return;
           }
 
           const state = await api.snapshot(ReviewDoc, api.conversationId, context);
 
-          assert.deepEqual(state?.report, report);
+          assert.ok(state);
+          assert.deepEqual(state.report, saved ? report : null);
           assert.equal(state.reportToolResultId, null);
           assert.ok(process.send);
-          process.send({ event: "report-saved", reviewId, report: state.report });
+          process.send({ event: saved ? "report-saved" : "before-report", reviewId, report: state.report, ...counts() });
           await once(process, "disconnect");
         },
       })],
@@ -144,16 +322,49 @@ function pauseAfterReport(reviewId: ReviewId) {
   });
 }
 
-function mockModel() {
+function mockModel(mode: "report" | "read" | "unavailable" | "error") {
   const faux = fauxProvider({ provider: "openai", models: [{ id: "gpt-6.1-sol", reasoning: true }] });
   const register = ModelRuntime.prototype.registerNativeProvider;
 
   mock.method(ModelRuntime.prototype, "registerNativeProvider", function (this: ModelRuntime) {
     register.call(this, faux.provider);
   });
-  mock.method(ModelRuntime.prototype, "listCredentials", async () => [{ providerId: "openai", type: "oauth" }]);
+
+  const submitReport = () => fauxAssistantMessage(fauxToolCall("submit_review_report", report), { stopReason: "toolUse" });
+
+  const observation: { state: typeof faux.state; systemPrompt?: string; authChecks: number; allowReport: () => void } = {
+    state: faux.state,
+    authChecks: 0,
+    allowReport: () => faux.setResponses([submitReport()]),
+  };
+
+  mock.method(ModelRuntime.prototype, "listCredentials", async () => {
+    observation.authChecks++;
+
+    return mode === "unavailable" ? [] : [{ providerId: "openai", type: "oauth" }];
+  });
   mock.method(ModelRuntime.prototype, "getAuth", async () => ({ source: "OAuth", auth: {} }));
-  faux.setResponses([fauxAssistantMessage(fauxToolCall("submit_review_report", report), { stopReason: "toolUse" })]);
+  faux.setResponses([({ messages }) => {
+    const system = messages.filter((message) => message.role === "system");
+
+    observation.systemPrompt = JSON.stringify(system);
+
+    assert.notEqual(mode, "unavailable");
+
+    if (mode === "error") {
+      throw new Error("Synthetic non-retriable model failure");
+    }
+
+    if (mode === "read") {
+      const call = fauxToolCall("read_repo_snapshot_file", { filePath: "greeting.txt" });
+
+      return fauxAssistantMessage(call, { stopReason: "toolUse" });
+    }
+
+    return submitReport();
+  }]);
+
+  return observation;
 }
 
 async function mockGitHub() {
@@ -173,6 +384,8 @@ async function mockGitHub() {
   await writeFile(join(homedir(), "repo", file.filename), "Hello\n");
   const archive = await create({ cwd: homedir(), gzip: true }, ["repo"]).concat();
   const api = "https://api.github.com/repos/owner/example";
+
+  const counters = { downloads: 0 };
 
   mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
     const { origin, pathname } = new URL(url);
@@ -197,9 +410,13 @@ async function mockGitHub() {
     }
 
     if (endpoint === api + "/tarball/" + head.sha) {
+      counters.downloads++;
+
       return new Response(new Uint8Array(archive), { headers: { "content-type": "application/gzip" } });
     }
 
     assert.fail("Unexpected HTTP request");
   });
+
+  return counters;
 }
