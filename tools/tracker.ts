@@ -11,6 +11,12 @@ import {
   type IssueSummary,
   type WayfinderProject,
 } from "./tracker/reader.js";
+import {
+  evaluateReadiness,
+  type BlockedIssue,
+  type FeatureReadiness,
+  type IssueBlocker,
+} from "./tracker/readiness.js";
 
 interface FeatureListJson {
   name: string;
@@ -23,6 +29,20 @@ interface ListCommandJson {
   wayfinderProjects: WayfinderProject[];
 }
 
+interface ReadyCommandJson {
+  features: FeatureListJson[];
+}
+
+interface BlockedFeatureJson {
+  name: string;
+  specPath: string;
+  issues: BlockedIssue[];
+}
+
+interface BlockedCommandJson {
+  features: BlockedFeatureJson[];
+}
+
 interface ShowCommandJson extends IssueSummary {
   content: string;
 }
@@ -31,6 +51,8 @@ const USAGE = [
   "Usage:",
   "  pnpm tracker list [feature] [--json]",
   "  pnpm tracker show <feature> <NN> [--json]",
+  "  pnpm tracker ready [feature] [--json]",
+  "  pnpm tracker blocked [feature] [--json]",
 ].join("\n");
 
 process.exitCode = main(process.argv.slice(2), process.cwd());
@@ -83,6 +105,14 @@ function main(args: string[], repoRoot: string): number {
 
     if (command === "show") {
       return runShowCommand(repoRoot, rest, json);
+    }
+
+    if (command === "ready") {
+      return runReadyCommand(repoRoot, rest, json);
+    }
+
+    if (command === "blocked") {
+      return runBlockedCommand(repoRoot, rest, json);
     }
 
     console.error(`Unknown command "${command}".\n${USAGE}`);
@@ -161,6 +191,68 @@ function runShowCommand(repoRoot: string, args: string[], json: boolean): number
   return 0;
 }
 
+function runReadyCommand(repoRoot: string, args: string[], json: boolean): number {
+  if (args.length > 1) {
+    console.error("Usage: pnpm tracker ready [feature] [--json]");
+
+    return 1;
+  }
+
+  const snapshot = discoverTracker(repoRoot);
+  const [featureName] = args;
+  const selectedFeatures = featureName === undefined ? snapshot.features : [findFeature(snapshot, featureName)];
+  const readiness = evaluateReadiness(snapshot, selectedFeatures);
+
+  if (json) {
+    const payload: ReadyCommandJson = {
+      features: readiness.map((feature) => ({
+        name: feature.name,
+        specPath: feature.specPath,
+        issues: feature.ready,
+      })),
+    };
+
+    console.log(JSON.stringify(payload, null, 2));
+
+    return 0;
+  }
+
+  console.log(formatReadyText(readiness));
+
+  return 0;
+}
+
+function runBlockedCommand(repoRoot: string, args: string[], json: boolean): number {
+  if (args.length > 1) {
+    console.error("Usage: pnpm tracker blocked [feature] [--json]");
+
+    return 1;
+  }
+
+  const snapshot = discoverTracker(repoRoot);
+  const [featureName] = args;
+  const selectedFeatures = featureName === undefined ? snapshot.features : [findFeature(snapshot, featureName)];
+  const readiness = evaluateReadiness(snapshot, selectedFeatures);
+
+  if (json) {
+    const payload: BlockedCommandJson = {
+      features: readiness.map((feature) => ({
+        name: feature.name,
+        specPath: feature.specPath,
+        issues: feature.blocked,
+      })),
+    };
+
+    console.log(JSON.stringify(payload, null, 2));
+
+    return 0;
+  }
+
+  console.log(formatBlockedText(readiness));
+
+  return 0;
+}
+
 function toFeatureListJson(feature: FeatureTracker): FeatureListJson {
   return {
     name: feature.name,
@@ -198,6 +290,83 @@ function formatListText(features: FeatureTracker[], wayfinderProjects: Wayfinder
   }
 
   return sections.join("\n\n");
+}
+
+function formatReadyText(readiness: FeatureReadiness[]): string {
+  if (readiness.length === 0) {
+    return "No features found.";
+  }
+
+  const sections: string[] = [];
+
+  for (const feature of readiness) {
+    const lines = [`${feature.name} (${feature.ready.length} ready, spec: ${feature.specPath})`];
+
+    if (feature.ready.length === 0) {
+      lines.push("  (none)");
+    }
+
+    for (const issue of feature.ready) {
+      const stagePart = issue.stage ? ` (${issue.stage})` : "";
+
+      lines.push(`  ${issue.number}  ${issue.status ?? "(missing status)"}  ${issue.title}${stagePart}`);
+    }
+
+    sections.push(lines.join("\n"));
+  }
+
+  return sections.join("\n\n");
+}
+
+function formatBlockedText(readiness: FeatureReadiness[]): string {
+  if (readiness.length === 0) {
+    return "No features found.";
+  }
+
+  const sections: string[] = [];
+
+  for (const feature of readiness) {
+    const lines = [`${feature.name} (${feature.blocked.length} blocked, spec: ${feature.specPath})`];
+
+    if (feature.blocked.length === 0) {
+      lines.push("  (none)");
+    }
+
+    for (const issue of feature.blocked) {
+      const stagePart = issue.stage ? ` (${issue.stage})` : "";
+
+      lines.push(`  ${issue.number}  ${issue.status ?? "(missing status)"}  ${issue.title}${stagePart}`);
+      lines.push("    blocked by:");
+
+      for (const blocker of issue.blockers) {
+        lines.push(`      - ${formatBlocker(issue.feature, blocker)}`);
+      }
+    }
+
+    sections.push(lines.join("\n"));
+  }
+
+  return sections.join("\n\n");
+}
+
+function formatBlocker(currentFeature: string, blocker: IssueBlocker): string {
+  const reference =
+    blocker.feature === currentFeature && blocker.number !== null
+      ? blocker.number
+      : (blocker.id ?? blocker.number);
+
+  if (blocker.reason === "incomplete") {
+    const status = blocker.status ?? "missing status";
+    const title = blocker.title ?? "(missing title)";
+
+    return `${reference ?? blocker.raw} [${status}] ${title}`;
+  }
+
+  if (reference !== null) {
+    return `${reference} [${blocker.reason}] (${blocker.raw})`;
+  }
+
+  return `[${blocker.reason}] ${blocker.raw}`;
 }
 
 function formatShowText(issue: IssueRecord): string {
