@@ -4,7 +4,7 @@ import { ConversationError, ConversationInterruptedError, ModelError, RetryNotAl
 import type { ReviewId } from "./review-paths.js";
 import type { ReviewReport } from "./review-report.js";
 import type { ReviewError, ReviewResult, ReviewWarning } from "./review-result.js";
-import { ReviewDoc, type ReviewInput } from "./review-state.js";
+import { ReviewDoc, reviewProgressSchema, setReviewProgress, type ReviewInput } from "./review-state.js";
 import { downloadSnapshot, removeSnapshot, SnapshotError } from "./snapshot.js";
 
 export type ReviewOptions = {
@@ -37,10 +37,25 @@ export async function prepareReviewSnapshot(review: ReviewConversation, githubTo
   try {
     await conversation.commit(async (tx) => {
       const state = await tx.doc(ReviewDoc, conversation.id);
-      state.stage = snapshotError === null ? "snapshot_ready" : "preparing_snapshot";
+      const progress = reviewProgressSchema.safeParse(state);
+
+      if (!progress.success || progress.data.stage !== "preparing_snapshot") {
+        throw new SnapshotError("Cannot update snapshot preparation status outside preparing_snapshot.");
+      }
+
+      setReviewProgress(
+        state,
+        snapshotError === null
+          ? { stage: "snapshot_ready", requestId: null }
+          : { stage: "preparing_snapshot", requestId: null },
+      );
       state.lastError = snapshotError;
     }, BACKGROUND_CONTEXT);
-  } catch {
+  } catch (error) {
+    if (error instanceof SnapshotError) {
+      throw error;
+    }
+
     throw new SnapshotError("Failed to save the snapshot preparation status. Keep the review data for recovery.");
   }
 

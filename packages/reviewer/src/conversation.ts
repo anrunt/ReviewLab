@@ -25,7 +25,7 @@ import { getConversationModelRuntime, OpenAILoginRequiredError } from "./auth.js
 import { createReviewHooks } from "./review-hooks.js";
 import { getReviewPaths, type ReviewId } from "./review-paths.js";
 import { createSubmitReviewReportTool, isReportRejectionCode } from "./review-report-tool.js";
-import { ReviewDoc, type ReviewInput, type ReviewState } from "./review-state.js";
+import { ReviewDoc, reviewProgressSchema, setReviewProgress, type ReviewInput, type ReviewState } from "./review-state.js";
 import { ensureSnapshotAvailable, SnapshotError } from "./snapshot.js";
 import { createMergeBaseReadTool, createSnapshotListTool, createSnapshotReadTool, createSnapshotSearchTool } from "./snapshot-tools.js";
 
@@ -119,13 +119,8 @@ export class ReviewConversation {
     return getReportRejectionLimitEntryId(this.state) !== undefined;
   }
 
-  async findAnalysisSubmission() {
-    const requestId = this.state.requestId;
+  async findAnalysisSubmission(requestId: string) {
     const { context } = this.resources;
-
-    if (requestId === null) {
-      throw new ConversationError(`Review ${this.id} has no saved request ID.`);
-    }
 
     try {
       const submission = await this.conversation.commit(
@@ -419,14 +414,19 @@ async function openConversationHarness(reviewId: ReviewId, mode: "create" | "res
 
 async function readReviewState(conversation: Conversation, harness: Harness, context: Context) {
   const state = await harness.snapshot(ReviewDoc, conversation.id, context);
-
   const input = state?.input;
 
   if (!state || !input) {
     throw new ConversationError("The review has no saved input.");
   }
 
-  return { ...state, input };
+  const progress = reviewProgressSchema.safeParse(state);
+
+  if (!progress.success) {
+    throw new ConversationError("The saved review state is inconsistent.");
+  }
+
+  return { ...state, ...progress.data, input };
 }
 
 async function submitConversation(
@@ -449,29 +449,39 @@ async function submitConversation(
         throw new ConversationError("The review input has not been saved.");
       }
 
-      if (state.stage !== "snapshot_ready" && state.stage !== "analyzing") {
+      const progress = reviewProgressSchema.safeParse(state);
+
+      if (!progress.success) {
+        throw new ConversationError("The saved review state is inconsistent.");
+      }
+
+      if (progress.data.stage === "preparing_snapshot") {
         throw new ConversationError("The repository snapshot is not ready for analysis.");
       }
 
+      let requestId: string;
+
       if (previous !== undefined) {
         if (
-          state.stage !== "analyzing" ||
-          state.requestId !== previous.requestId ||
+          progress.data.stage !== "analyzing" ||
+          progress.data.requestId !== previous.requestId ||
           state.report ||
           getReportRejectionLimitEntryId(state) !== undefined
         ) {
           throw new RetryNotAllowedError("The saved review no longer allows this retry.");
         }
 
-        state.requestId = `review-${conversation.id}:analysis:${randomUUID()}`;
-      } else if (state.requestId === null) {
-        state.requestId = `review-${conversation.id}:analysis:1`;
+        requestId = `review-${conversation.id}:analysis:${randomUUID()}`;
+      } else if (progress.data.stage === "snapshot_ready") {
+        requestId = `review-${conversation.id}:analysis:1`;
+      } else {
+        requestId = progress.data.requestId;
       }
 
-      state.stage = "analyzing";
+      setReviewProgress(state, { stage: "analyzing", requestId });
       state.lastError = null;
 
-      return { requestId: state.requestId, correctingReport: state.rejectedReportResultIds.length > 0 };
+      return { requestId, correctingReport: state.rejectedReportResultIds.length > 0 };
     }, context);
 
     const content = getAnalysisContent(input, previous, correctingReport);

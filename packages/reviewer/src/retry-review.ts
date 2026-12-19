@@ -21,7 +21,7 @@ export async function retryReview(options: ReviewOptions): Promise<ReviewResult>
       throw new RetryNotAllowedError("This review already has a saved report.");
     }
 
-    if (review.state.stage !== "analyzing" || !review.state.requestId) {
+    if (review.state.stage !== "analyzing") {
       throw new RetryNotAllowedError("There is no previous analysis to retry.");
     }
 
@@ -29,7 +29,7 @@ export async function retryReview(options: ReviewOptions): Promise<ReviewResult>
       throw new RetryNotAllowedError("The review report was rejected after one correction.");
     }
 
-    const submission = await review.findAnalysisSubmission();
+    const submission = await review.findAnalysisSubmission(review.state.requestId);
     signal.throwIfAborted();
 
     if (submission?.status !== "unanswered" || submission.reason !== "model_error") {

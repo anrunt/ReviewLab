@@ -1,4 +1,6 @@
+import type { Draft } from "@earendil-works/chord";
 import { defineDoc, type EntryId, type TaskId } from "@earendil-works/pi-durable";
+import { z } from "zod";
 import type { getPullRequest, getPullRequestFiles } from "./github.js";
 import type { ReviewReport } from "./review-report.js";
 
@@ -11,16 +13,27 @@ export type ReviewInput = {
   systemPrompt: string;
 };
 
-export type ReviewState = {
+export const reviewProgressSchema = z.discriminatedUnion("stage", [
+  z.object({ stage: z.literal("preparing_snapshot"), requestId: z.null() }),
+  z.object({ stage: z.literal("snapshot_ready"), requestId: z.null() }),
+  z.object({
+    stage: z.literal("analyzing"),
+    requestId: z.string().refine((requestId) => requestId.trim().length > 0),
+  }),
+]);
+
+export type ReviewProgress = z.infer<typeof reviewProgressSchema>;
+
+type ReviewStateFields = {
   input: ReviewInput | null;
-  stage: "preparing_snapshot" | "snapshot_ready" | "analyzing";
-  requestId: string | null;
   lastError: string | null;
   reportToolResultId: EntryId | null;
   reportReminderTaskId: TaskId | null;
   rejectedReportResultIds: EntryId[];
   report: ReviewReport | null;
 };
+
+export type ReviewState = ReviewStateFields & ReviewProgress;
 
 export const ReviewDoc = defineDoc<ReviewState>({
   kind: "app.review",
@@ -40,3 +53,7 @@ export const ReviewDoc = defineDoc<ReviewState>({
   }),
   checkpointWhen: () => false,
 });
+
+export function setReviewProgress(state: Draft<ReviewState>, progress: ReviewProgress) {
+  Object.assign(state, progress);
+}

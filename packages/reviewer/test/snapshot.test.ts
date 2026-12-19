@@ -14,7 +14,7 @@ import { create } from "tar";
 import { ReviewConversation } from "../src/conversation.js";
 import { generateReviewId, resumeReview, runReview } from "../src/index.js";
 import { getReviewPaths } from "../src/review-paths.js";
-import { ReviewDoc } from "../src/review-state.js";
+import { ReviewDoc, setReviewProgress } from "../src/review-state.js";
 
 const headText = "needle first\nsecond\nlast needle\n";
 
@@ -158,7 +158,7 @@ test("snapshot:missing", async (t) => {
     await review.conversation.commit(async (tx) => {
       const state = await tx.doc(ReviewDoc, review.conversation.id);
 
-      state.stage = "snapshot_ready";
+      setReviewProgress(state, { stage: "snapshot_ready", requestId: null });
     }, BACKGROUND_CONTEXT);
   } finally {
     await review.close();
