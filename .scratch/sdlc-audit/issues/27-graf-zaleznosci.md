@@ -4,7 +4,7 @@ Status: ready-for-agent
 
 **Etap 5** — CLI lokalnego trackera
 
-**What to build:** `pnpm issues graph <feature>` prezentuje zależności wybranego projektu w terminalu i jako dane `--json` do dalszego planowania.
+**What to build:** `pnpm tracker graph <feature>` prezentuje zależności wybranego projektu w terminalu i jako dane `--json` do dalszego planowania.
 
 **Blocked by:** [25 — Obliczanie dostępnych i zablokowanych zadań](25-gotowosc-zadan.md)
 

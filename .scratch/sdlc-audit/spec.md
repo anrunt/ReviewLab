@@ -12,7 +12,7 @@ Programista nie ma też jednej odpowiedzi na pytania, co można już zrealizowa�
 
 Programista uruchamia `pnpm check` lokalnie, przed commitem i w CI. Podczas debugowania agent korzysta ze skilla `$verify`, żeby znaleźć i uruchomić wybrane testy przez `node:test`. Na przykład po zatrzymaniu procesu tuż po zapisie raportu drugi proces ma odzyskać identyczny wynik. Test potwierdza moment przerwania i brak dodatkowych wywołań modelu.
 
-`pnpm issues` odczytuje lokalne projekty, oblicza zależności i pokazuje pracę dostępną dla agenta. Skill `full-throttle` korzysta z tych informacji, proponuje jeden plan i w zatwierdzonym zakresie prowadzi zadania od odtworzenia problemu do sprawdzenia zintegrowanych zmian. Użytkownik otrzymuje wyniki, dowody oraz decyzje, których agent nie mógł sam podjąć.
+`pnpm tracker` odczytuje lokalne projekty, oblicza zależności i pokazuje pracę dostępną dla agenta. Skill `full-throttle` korzysta z tych informacji, proponuje jeden plan i w zatwierdzonym zakresie prowadzi zadania od odtworzenia problemu do sprawdzenia zintegrowanych zmian. Użytkownik otrzymuje wyniki, dowody oraz decyzje, których agent nie mógł sam podjąć.
 
 ## Mapa realizacji
 
@@ -207,22 +207,22 @@ Tickety 01–30 i 34 obejmują bieżący plan. Tickety 31–33 mają status `nee
 | `pnpm test` | Wszystkie testy, w tym scenariusze z Pi. |
 | `pnpm test review:success` | Jeden test o dokładnie podanej nazwie. Nazwę ze spacjami ujmujemy w cudzysłów. |
 | `pnpm test review:` | Wszystkie testy z podanym prefiksem we wszystkich plikach. Końcowy dwukropek oznacza grupę, np. `snapshot:` lub `patch:`. |
-| `pnpm issues list [feature]` | Wykryte funkcjonalności i ich zadania, opcjonalnie zawężone do jednej. |
-| `pnpm issues show <feature> <NN>` | Pojedynczy ticket, odnośnik do specyfikacji i zależności. |
-| `pnpm issues ready [feature]` | Zadania dla agenta ze spełnionymi zależnościami. |
-| `pnpm issues blocked [feature]` | Zadania dla agenta z listą niespełnionych warunków. |
-| `pnpm issues graph <feature>` | Graf zależności i możliwe grupy pracy równoległej. |
-| `pnpm issues validate` | Spójność danych i diagnostyka uszkodzonych relacji. |
+| `pnpm tracker list [feature]` | Wykryte funkcjonalności i ich zadania, opcjonalnie zawężone do jednej. |
+| `pnpm tracker show <feature> <NN>` | Pojedynczy ticket, odnośnik do specyfikacji i zależności. |
+| `pnpm tracker ready [feature]` | Zadania dla agenta ze spełnionymi zależnościami. |
+| `pnpm tracker blocked [feature]` | Zadania dla agenta z listą niespełnionych warunków. |
+| `pnpm tracker graph <feature>` | Graf zależności i możliwe grupy pracy równoległej. |
+| `pnpm tracker validate` | Spójność danych i diagnostyka uszkodzonych relacji. |
 
 Skill `$verify` prowadzi agenta od wyszukania definicji do uruchomienia `pnpm test` i sprawdzenia poprawki. Nazwa jest dosłowna. Skrypt wykrywa pliki automatycznie i sprawdza wyniki przekazane przez `node:test`. Zaliczenie samego pliku nie potwierdza wykonania testu. Brak dopasowania, niejednoznaczna dokładna nazwa, pominięcie, TODO lub błąd wykonania kończą polecenie kodem różnym od zera. Po błędzie wyboru agent sprawdza aktualne definicje i ponawia próbę.
 
-Polecenia `pnpm issues` udostępniają `--json`. Kod wyjścia rozróżnia sukces i porażkę. Poprawna pusta lista gotowych zadań jest dozwolona.
+Polecenia `pnpm tracker` udostępniają `--json`. Kod wyjścia rozróżnia sukces i porażkę. Poprawna pusta lista gotowych zadań jest dozwolona.
 
 ### Lokalny tracker i full-throttle
 
 - Markdown pozostaje źródłem danych. CLI tylko odczytuje projekty według konwencji lokalnego trackera. Nie zakłada konkretnej nazwy funkcjonalności ani obowiązkowego pola etapu. Para nazwy funkcjonalności i lokalnego numeru identyfikuje zadanie. Projekty z mapą i osobnym cyklem statusów `/wayfinder` pozostają oddzielne.
 - Triage określa, komu przeznaczono zadanie. Wartość `done` oznacza ukończenie zgodnie z praktyką istniejącego trackera. Agent wybiera `ready-for-agent` dopiero wtedy, gdy wszyscy poprzednicy mają `done`. Walidacja wykrywa także brakujące cele, cykle i niejednoznaczność numerów.
-- Skill `full-throttle` korzysta z `pnpm issues` przy planowaniu i z `$verify` przy odtwarzaniu błędów oraz sprawdzaniu zmian. Po rozpoznaniu zakresu i możliwych konfliktów przedstawia jeden plan z oczekiwanymi dowodami. Zgody na kod, testy i commity wynikają z polecenia użytkownika i zasad projektu. Zakres nie rozszerza się automatycznie po odblokowaniu następnych zadań.
+- Skill `full-throttle` korzysta z `pnpm tracker` przy planowaniu i z `$verify` przy odtwarzaniu błędów oraz sprawdzaniu zmian. Po rozpoznaniu zakresu i możliwych konfliktów przedstawia jeden plan z oczekiwanymi dowodami. Zgody na kod, testy i commity wynikają z polecenia użytkownika i zasad projektu. Zakres nie rozszerza się automatycznie po odblokowaniu następnych zadań.
 - Agent prowadzący rozdziela niezależne zadania, chroni niezakończone zmiany użytkownika i weryfikuje zintegrowany wynik. Dopiero wtedy uzupełnia checklisty, dopisuje dowody w sekcji `Comments` i zmienia statusy. Po każdym takim kroku ponownie sprawdza gotowość. Porażka blokuje zadania zależne, a pozostałe mogą być kontynuowane.
 - Przed powrotem do użytkownika agent rozwiązuje samodzielnie kwestie techniczne w zatwierdzonym zakresie. Raportuje istotne nierozstrzygnięte decyzje, wyniki, dowody, ograniczenia i następne dostępne zadania.
 

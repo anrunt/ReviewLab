@@ -4,7 +4,7 @@ Status: ready-for-agent
 
 **Etap 5** — CLI lokalnego trackera
 
-**What to build:** `pnpm issues validate` zgłasza niespójne dane zwykłych projektów w formie pozwalającej bezpośrednio odnaleźć i poprawić źródło błędu.
+**What to build:** `pnpm tracker validate` zgłasza niespójne dane zwykłych projektów w formie pozwalającej bezpośrednio odnaleźć i poprawić źródło błędu.
 
 **Blocked by:** [04 — Wspólne polecenie sprawdzania projektu](04-wspolne-sprawdzenie.md), [25 — Obliczanie dostępnych i zablokowanych zadań](25-gotowosc-zadan.md)
 
