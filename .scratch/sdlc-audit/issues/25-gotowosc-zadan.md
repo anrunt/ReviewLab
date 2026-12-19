@@ -4,7 +4,7 @@ Status: ready-for-agent
 
 **Etap 5** — CLI lokalnego trackera
 
-**What to build:** `pnpm issues ready [feature]` i `pnpm issues blocked [feature]` pokazują, co agent może zaplanować i które zależności pozostają niespełnione.
+**What to build:** `pnpm tracker ready [feature]` i `pnpm tracker blocked [feature]` pokazują, co agent może zaplanować i które zależności pozostają niespełnione.
 
 **Blocked by:** [24 — Automatyczne wykrywanie funkcjonalności i odczyt issues](24-odczyt-trackera.md)
 

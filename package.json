@@ -9,6 +9,7 @@
     "lint:fix": "oxlint . --fix --max-warnings 0",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx tools/test.ts",
+    "tracker": "node --import tsx tools/tracker.ts",
     "check": "pnpm run lint && pnpm run typecheck && pnpm run test"
   },
   "keywords": [],
