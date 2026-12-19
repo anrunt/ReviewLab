@@ -1,4 +1,6 @@
+import { once } from "node:events";
 import { globSync } from "node:fs";
+import { resolve } from "node:path";
 import { run } from "node:test";
 import { spec, type TestEvent } from "node:test/reporters";
 
@@ -24,16 +26,34 @@ async function main(args: string[]): Promise<number> {
   const group = selection?.endsWith(":");
   const literal = selection?.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const pattern = literal ? new RegExp(`^${literal}${group ? "" : "$"}`) : undefined;
-  const { success, passed, matches, skipped } = await runTests(files, pattern);
+  const { success, passed, matches, skipped, emptyFiles, duplicateNames, failedNames } = await runTests(files, pattern);
+  let exitCode = 0;
+
+  for (const name of failedNames) {
+    console.error(`Reproduce ${name}: pnpm test ${formatShellArgument(name)}`);
+  }
 
   if (!success) {
-    return 1;
+    exitCode = 1;
   }
 
   if (skipped > 0) {
     console.error(`Skipped or TODO tests: ${skipped}. The selection did not run in full.`);
+    exitCode = 1;
+  }
 
-    return 1;
+  if (selection === undefined && emptyFiles.length > 0) {
+    console.error(`Test files without any tests: ${emptyFiles.join(", ")}`);
+    exitCode = 1;
+  }
+
+  if (selection === undefined && duplicateNames.length > 0) {
+    console.error(`Duplicate test names: ${duplicateNames.join(", ")}`);
+    exitCode = 1;
+  }
+
+  if (exitCode !== 0) {
+    return exitCode;
   }
 
   if (passed === 0 || (selection && matches === 0)) {
@@ -57,7 +77,12 @@ async function runTests(files: string[], pattern: RegExp | undefined) {
 
   reporter.pipe(process.stdout);
 
+  const fileSet = new Set(files);
   const emptyFiles = new Set<string>();
+  const filesWithTests = new Set<string>();
+  const failedFiles = new Set<string>();
+  const testCounts = new Map<string, number>();
+  const failedNames = new Set<string>();
   let passed = 0;
   let matches = 0;
   let skipped = 0;
@@ -71,7 +96,7 @@ async function runTests(files: string[], pattern: RegExp | undefined) {
         passed += counts.passed;
         skipped += counts.skipped + counts.todo;
 
-        if (counts.tests === 0) {
+        if (counts.tests === 0 && event.data.success) {
           emptyFiles.add(file);
         }
       } else {
@@ -83,20 +108,58 @@ async function runTests(files: string[], pattern: RegExp | undefined) {
       continue;
     }
 
-    if (event.type === "test:pass" && event.data.details.type !== "suite" && pattern?.test(event.data.name)) {
-      matches++;
+    if (event.type === "test:pass" || event.type === "test:fail") {
+      const isFileEvent = fileSet.has(event.data.name) || event.data.name === event.data.file;
+
+      if (isFileEvent) {
+        if (event.type === "test:fail" && event.data.file) {
+          failedFiles.add(resolve(event.data.file));
+        }
+      } else if (event.data.details.type !== "suite") {
+        const { name } = event.data;
+
+        if (event.data.file) {
+          filesWithTests.add(resolve(event.data.file));
+        }
+
+        testCounts.set(name, (testCounts.get(name) ?? 0) + 1);
+
+        if (event.type === "test:pass" && !event.data.skip && !event.data.todo && pattern?.test(name)) {
+          matches++;
+        }
+
+        if (event.type === "test:fail") {
+          failedNames.add(name);
+        }
+      }
     }
 
     reporter.write(event);
   }
 
   reporter.end();
+  await once(reporter, "end");
 
-  if (success && passed > 0 && emptyFiles.size > 0) {
+  if (pattern && success && passed > 0 && emptyFiles.size > 0) {
     console.log(`Tests passed: ${passed}`);
   }
 
-  return { success, passed, matches, skipped };
+  const filesWithoutTests = files.filter((file) => !filesWithTests.has(resolve(file)) && !failedFiles.has(resolve(file)));
+
+  const duplicateNames = Array.from(testCounts.entries())
+    .filter(([, count]) => count > 1)
+    .map(([name, count]) => `${name} (${count})`)
+    .sort();
+
+  return {
+    success,
+    passed,
+    matches,
+    skipped,
+    emptyFiles: filesWithoutTests,
+    duplicateNames,
+    failedNames: Array.from(failedNames),
+  };
 }
 
 function isEmptyFileResult(event: TestEvent, emptyFiles: Set<string>): boolean {
@@ -109,4 +172,12 @@ function isEmptyFileResult(event: TestEvent, emptyFiles: Set<string>): boolean {
   }
 
   return false;
+}
+
+function formatShellArgument(value: string): string {
+  if (/^[A-Za-z0-9_.:/@-]+$/.test(value)) {
+    return value;
+  }
+
+  return `'${value.replaceAll("'", "'\"'\"'")}'`;
 }
