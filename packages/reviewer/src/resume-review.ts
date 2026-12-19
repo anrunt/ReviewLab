@@ -43,7 +43,7 @@ async function resumeAnalysis(review: ReviewConversation, githubToken: string, s
     return review.startAnalysis(signal);
   }
 
-  let submission = await review.findAnalysisSubmission();
+  let submission = await review.findAnalysisSubmission(review.state.requestId);
   signal.throwIfAborted();
 
   if (!submission) {
