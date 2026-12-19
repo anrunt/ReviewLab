@@ -27,4 +27,8 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - run: pnpm install --frozen-lockfile
+      - name: Verify scenario tools
+        run: |
+          git --version
+          pnpm --filter @review-lab/reviewer exec node --input-type=module -e 'import { execFileSync } from "node:child_process"; import { rgPath } from "@vscode/ripgrep"; console.log(execFileSync(rgPath, ["--version"], { encoding: "utf8" }).trim());'
       - run: pnpm check
