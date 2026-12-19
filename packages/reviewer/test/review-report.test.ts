@@ -8,11 +8,12 @@ import { mock, test, type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { ToolResultEntry } from "@earendil-works/pi-durable";
+import { Harness, ROOT_CONVERSATION_ID, ToolResultEntry } from "@earendil-works/pi-durable";
 import { create } from "tar";
 import { ReviewConversation } from "../src/conversation.js";
 import { generateReviewId, reviewIdSchema, resumeReview, retryReview, runReview, type ReviewId, type ReviewReport } from "../src/index.js";
 import { getReviewPaths } from "../src/review-paths.js";
+import { ReviewDoc } from "../src/review-state.js";
 
 const filePath = "limit.txt";
 
@@ -149,6 +150,63 @@ function registerScenarios() {
     }]);
     assert.deepEqual(await start(), { status: "completed", reviewId: options.reviewId, report, warnings: [] });
     assert.equal(faux.state.callCount, 2);
+    const saved = await inspect(options.reviewId, options.githubToken);
+
+    assert.deepEqual(saved.rejected, []);
+    assert.deepEqual(saved.report, report);
+  });
+
+  test("review:mixed-tool-turn", async (t) => {
+    const { faux, options, start } = await setup(t);
+    const open = Harness.open;
+    let activeHarness: Harness | undefined;
+    let extraCalled = false;
+
+    t.mock.method(Harness, "open", async (...args: Parameters<typeof open>) => {
+      activeHarness = await open(...args);
+
+      return activeHarness;
+    });
+
+    faux.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("read_repo_snapshot_file", { filePath }),
+          fauxToolCall("submit_review_report", report),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      async ({ messages }) => {
+        const results = messages.filter((message) => message.role === "toolResult");
+        const read = results.find((message) => message.toolName === "read_repo_snapshot_file");
+        const blocked = results.find((message) => message.toolName === "submit_review_report");
+
+        assert.equal(results.length, 2);
+        assert.equal(read?.isError, false);
+        assert.deepEqual(read.content, [{ type: "text", text: content }]);
+        assert.equal(blocked?.isError, true);
+        const blockedText = blocked.content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
+
+        assert.match(blockedText, /only tool call in a separate turn/i);
+        const mid = await activeHarness?.snapshot(ReviewDoc, ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
+
+        assert.ok(mid);
+        assert.equal(mid.report, null);
+        assert.equal(mid.reportToolResultId, null);
+        assert.deepEqual(mid.rejectedReportResultIds, []);
+
+        return submission(report);
+      },
+      () => {
+        extraCalled = true;
+
+        return answer;
+      },
+    ]);
+
+    assert.deepEqual(await start(), { status: "completed", reviewId: options.reviewId, report, warnings: [] });
+    assert.equal(faux.state.callCount, 2);
+    assert.equal(extraCalled, false);
     const saved = await inspect(options.reviewId, options.githubToken);
 
     assert.deepEqual(saved.rejected, []);
