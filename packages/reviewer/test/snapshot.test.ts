@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -39,16 +40,22 @@ const searchTool = "search_repo_snapshot_text";
 
 test("snapshot:download", async (t) => {
   const scenario = await createScenario(t);
+  let observed: ObservedSnapshot | undefined;
 
   scenario.faux.setResponses([async () => {
-    await assertSnapshot(scenario.snapshotPath);
+    observed = await observeSnapshot(scenario.snapshotPath);
 
     return submitReport();
   }]);
 
   const result = await runReview(scenario.options);
 
-  assert.equal(result.status, "completed");
+  assert.equal(
+    result.status,
+    "completed",
+    result.status === "failed" ? `runReview failed with ${result.error.code}` : "runReview must complete",
+  );
+  assertSnapshot(observed);
   assert.deepEqual(scenario.archiveRefs, [headSha]);
   assert.equal(scenario.faux.state.callCount, 1);
   t.diagnostic(`archive ref=${headSha}; files=${filePath},${stablePath}; head content unchanged; model calls=1`);
@@ -116,15 +123,22 @@ test("snapshot:interrupted-download", async (t) => {
   assert.equal(scenario.faux.state.callCount, 0);
   assert.deepEqual(scenario.archiveRefs, [headSha]);
   assert.deepEqual((await readdir(scenario.snapshotPath)).sort(), ["abandoned.txt", filePath]);
+  let observed: ObservedSnapshot | undefined;
+
   scenario.faux.setResponses([async () => {
-    await assertSnapshot(scenario.snapshotPath);
+    observed = await observeSnapshot(scenario.snapshotPath);
 
     return submitReport();
   }]);
 
   const result = await resumeReview(scenario.options);
 
-  assert.equal(result.status, "completed");
+  assert.equal(
+    result.status,
+    "completed",
+    result.status === "failed" ? `resumeReview failed with ${result.error.code}` : "resumeReview must complete",
+  );
+  assertSnapshot(observed);
   assert.deepEqual(scenario.archiveRefs, [headSha, headSha]);
   assert.equal(scenario.faux.state.callCount, 1);
   t.diagnostic("first unpack stopped after changed.txt, before unchanged.txt; resume removed abandoned.txt and unpacked both files from the same head SHA");
@@ -173,6 +187,11 @@ test("snapshot:read-range", async (t) => {
 
 test("snapshot:search", async (t) => {
   const scenario = await createScenario(t);
+  const lockedPath = join(scenario.snapshotPath, "locked.txt");
+
+  t.after(async () => {
+    await chmod(lockedPath, 0o600).catch(() => undefined);
+  });
 
   const matches = [
     { filePath, lineNumber: 1, line: "needle first" },
@@ -183,9 +202,18 @@ test("snapshot:search", async (t) => {
     { name: searchTool, args: { searchText: "needle" }, output: JSON.stringify({ matches }) },
     { name: searchTool, args: { searchText: "unmatched literal" }, output: '{"matches":[]}' },
     { name: searchTool, args: { searchText: "two\nlines" }, error: /single line/ },
+    {
+      name: searchTool,
+      args: { searchText: "unmatched literal" },
+      before: async () => {
+        await writeFile(lockedPath, "needle\n");
+        await chmod(lockedPath, 0o000);
+      },
+      error: /Permission denied/i,
+    },
   ]);
 
-  t.diagnostic("ripgrep matches at changed.txt:1 and :3, empty successful search, multiline input error");
+  t.diagnostic("ripgrep matches at changed.txt:1 and :3, empty successful search, multiline input error, and ripgrep exit code 2 failure");
 });
 
 test("snapshot:path-validation", async (t) => {
@@ -223,62 +251,96 @@ type Scenario = Awaited<ReturnType<typeof createScenario>>;
 type ToolProbe = {
   name: string;
   args: Record<string, string | { startLine: number; endLine: number }>;
+  before?: () => Promise<void>;
 } & ({ output: string; error?: never } | { error: RegExp; output?: never });
 
+type ObservedSnapshot = {
+  entries: string[];
+  files: Map<string, string>;
+};
+
 async function inspectTools(scenario: Scenario, probes: ToolProbe[], prepare?: () => Promise<void>) {
+  const observed: (Message | undefined)[] = [];
   const responses: Parameters<typeof scenario.faux.setResponses>[0] = [];
 
   for (const [index, probe] of probes.entries()) {
     responses.push(async ({ messages }) => {
-      const previous = probes[index - 1];
-
-      if (previous) {
-        assertToolResult(previous, messages.at(-1));
-      } else {
+      if (index === 0) {
         await prepare?.();
+      } else {
+        observed.push(messages.at(-1));
       }
+
+      await probe.before?.();
 
       return fauxAssistantMessage(fauxToolCall(probe.name, probe.args), { stopReason: "toolUse" });
     });
   }
 
   responses.push(({ messages }) => {
-    const probe = probes.at(-1);
-
-    assert.ok(probe);
-    assertToolResult(probe, messages.at(-1));
+    observed.push(messages.at(-1));
 
     return submitReport();
   });
   scenario.faux.setResponses(responses);
   const result = await runReview(scenario.options);
 
-  assert.deepEqual(result, { status: "completed", reviewId: scenario.options.reviewId, report, warnings: [] });
-  assert.equal(scenario.faux.state.callCount, probes.length + 1);
+  assert.equal(
+    result.status,
+    "completed",
+    result.status === "failed" ? `runReview failed with ${result.error.code}` : "runReview must complete",
+  );
+  assert.equal(result.reviewId, scenario.options.reviewId, "runReview must return the requested review ID");
+  assert.equal(result.warnings.length, 0, "runReview must complete without warnings");
+  assert.ok(isDeepStrictEqual(result.report, report), "runReview must return the submitted report unchanged");
+  assert.equal(scenario.faux.state.callCount, probes.length + 1, "Analysis must issue one call per probe plus report submission");
+  assert.equal(observed.length, probes.length, "Analysis must record one tool result per probe");
+
+  for (const [index, probe] of probes.entries()) {
+    assertToolResult(probe, observed[index]);
+  }
 }
 
 function assertToolResult(probe: ToolProbe, message: Message | undefined) {
-  assert.equal(message?.role, "toolResult");
-  assert.equal(message.toolName, probe.name);
+  assert.equal(message?.role, "toolResult", `${probe.name} must produce a toolResult message`);
+  assert.equal(message.toolName, probe.name, `Tool result must belong to ${probe.name}`);
 
   if (probe.error) {
-    assert.equal(message.isError, true);
+    assert.equal(message.isError, true, `${probe.name} must fail with an error`);
     const diagnostic = JSON.stringify(message.content);
 
-    assert.match(diagnostic, probe.error);
-    assert.ok(!diagnostic.includes(outsideText.trim()));
+    assert.ok(probe.error.test(diagnostic), `${probe.name} error must match ${probe.error}`);
+    assert.ok(!diagnostic.includes(outsideText.trim()), `${probe.name} error must not expose outside content`);
 
     return;
   }
 
-  assert.equal(message.isError, false);
-  assert.deepEqual(message.content, [{ type: "text", text: probe.output }]);
+  assert.equal(message.isError, false, `${probe.name} must succeed`);
+  assert.ok(
+    isDeepStrictEqual(message.content, [{ type: "text", text: probe.output }]),
+    `${probe.name} must return the expected output`,
+  );
 }
 
-async function assertSnapshot(snapshotPath: string) {
-  assert.deepEqual((await readdir(snapshotPath)).sort(), [filePath, stablePath]);
-  assert.equal(await readFile(join(snapshotPath, filePath), "utf8"), headText);
-  assert.equal(await readFile(join(snapshotPath, stablePath), "utf8"), "same at both refs\n");
+async function observeSnapshot(snapshotPath: string): Promise<ObservedSnapshot> {
+  const dirents = await readdir(snapshotPath, { withFileTypes: true });
+  const entries = dirents.map((entry) => entry.name).sort();
+  const files = new Map<string, string>();
+
+  for (const entry of dirents) {
+    if (entry.isFile()) {
+      files.set(entry.name, await readFile(join(snapshotPath, entry.name), "utf8"));
+    }
+  }
+
+  return { entries, files };
+}
+
+function assertSnapshot(observed: ObservedSnapshot | undefined) {
+  assert.ok(observed !== undefined, "Model must observe the extracted snapshot before completion");
+  assert.deepEqual(observed.entries, [filePath, stablePath], "Snapshot must contain only the expected archive files");
+  assert.ok(observed.files.get(filePath) === headText, `${filePath} must match the PR head snapshot text`);
+  assert.ok(observed.files.get(stablePath) === "same at both refs\n", `${stablePath} must match the archive text`);
 }
 
 function submitReport() {
