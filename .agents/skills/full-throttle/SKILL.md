@@ -1,12 +1,12 @@
 ---
 name: full-throttle
-description: Plan parallel work and pull requests for a local tracker feature, stage or selection of tickets.
+description: Plan and carry out work on a local tracker feature, stage or selection of tickets, including parallel tasks and PRs.
 ---
 
 # Full Throttle
 
-Plan in the current thread. Keep the repository and tracker unchanged.
-Leave delegation, worktrees and PR creation for execution after approval.
+Plan in the current thread. Keep planning read-only. Defer delegation,
+worktrees and PR creation until approval.
 
 ## 1. Establish scope
 
@@ -44,7 +44,10 @@ Explain what will change and why. Use `$verify` to identify existing tests,
 reproduction steps and expected evidence. Leave test runs for execution.
 Show parallel groups, conflict resolutions and PR assignments.
 
-List granted and missing permissions for edits, delegation, writing tests,
-commits, pushes, opening PRs and merging. Writing tests and committing
-require explicit user requests. Preserve prior grants and ask once for
-approval of the proposed actions. Stop at the plan.
+List granted and missing permissions for edits, tracker updates, delegation,
+writing tests, commits, pushes, opening PRs and merging. Writing tests and
+committing require explicit user requests. Preserve prior grants.
+
+For plan-only requests, stop here. Otherwise ask once for approval of the
+proposed actions. Only after approval, follow [execution.md](execution.md)
+within the agreed scope and permissions.
