@@ -186,7 +186,7 @@ Tickety 01–30 i 34 obejmują bieżący plan. Tickety 31–33 mają status `nee
 1. Najpierw usuwamy błędny wzorzec z API lub typu. Dobrze określone naruszenia wykrywa kompilator, linter albo CI. Instrukcje dla agentów opisują decyzje wymagające oceny sytuacji, np. konflikt między niezależnymi zmianami. Powracające uwagi z review powinny prowadzić do poprawy kodu lub narzędzi.
 2. Własny TypeScript obejmuje również testy i narzędzia. `skipLibCheck` wyłącza sprawdzanie treści deklaracji bibliotek, a użycie ich API nadal podlega kontroli typów. `noUncheckedIndexedAccess` wymaga obsłużenia brakującej wartości przy indeksowaniu.
 3. Oxlint dostaje wyłącznie dziewięć reguł wymienionych w tickecie 03. Każda nowa kontrola obejmuje zastany kod. Usuwamy naruszenia bez supresji i uruchamiamy kontrolę w CI.
-4. `pnpm test` uruchamia przez `node:test` istniejące testy oraz wszystkie wdrożone scenariusze dokładnie raz. Docelowo `pnpm check` obejmuje lint, typy, `pnpm test` i walidację trackera. Hook pre-commit i GitHub Actions uruchamiają pełne `pnpm check`. Pominięcie hooka pozostawia kontrolę w CI. Przed ewentualnym skróceniem kontroli lokalnej mierzymy czas pełnego przebiegu.
+4. `pnpm test` uruchamia przez `node:test` istniejące testy oraz wszystkie wdrożone scenariusze dokładnie raz. `pnpm check` obejmuje lint, kontrolę typów i `pnpm test`. Hook pre-commit i GitHub Actions uruchamiają pełne `pnpm check`. Pominięcie hooka pozostawia kontrolę w CI. Przed ewentualnym skróceniem kontroli lokalnej mierzymy czas pełnego przebiegu.
 5. ADR-0002 wymaga ograniczonej korekty dotyczącej opisu strumienia modelu. Pozostałe decyzje o OAuth, komunikatach CLI, sekretach i dostępie do bazy pozostają w mocy.
 
 ### Wspólny silnik review
@@ -216,10 +216,11 @@ Tickety 01–30 i 34 obejmują bieżący plan. Tickety 31–33 mają status `nee
 
 Skill `$verify` prowadzi agenta od wyszukania definicji do uruchomienia `pnpm test` i sprawdzenia poprawki. Nazwa jest dosłowna. Skrypt wykrywa pliki automatycznie i sprawdza wyniki przekazane przez `node:test`. Zaliczenie samego pliku nie potwierdza wykonania testu. Brak dopasowania, niejednoznaczna dokładna nazwa, pominięcie, TODO lub błąd wykonania kończą polecenie kodem różnym od zera. Po błędzie wyboru agent sprawdza aktualne definicje i ponawia próbę.
 
-Polecenia `pnpm tracker` udostępniają `--json`. Kod wyjścia rozróżnia sukces i porażkę. Poprawna pusta lista gotowych zadań jest dozwolona.
+Polecenia `list`, `show`, `ready`, `blocked` i `validate` obsługują `--json`. Ze względu na czytelność grafu w [tickecie 27](issues/27-graf-zaleznosci.md) przyjęliśmy dla `graph` wyłącznie format tekstowy. Wywołanie `pnpm tracker graph <feature> --json` kończy się błędem z kodem 1. Pusta lista gotowych zadań jest poprawnym wynikiem.
 
 ### Lokalny tracker i full-throttle
 
+- Zgodnie z [decyzją z ticketu 26](issues/26-walidacja-trackera.md) `pnpm tracker validate` uruchamiamy na żądanie oraz w ramach `full-throttle`. Walidacja pozostaje poza `pnpm check`, hookiem pre-commit i CI, żeby robocze zmiany w `.scratch/` nie blokowały commitów.
 - Markdown pozostaje źródłem danych. CLI tylko odczytuje projekty według konwencji lokalnego trackera. Nie zakłada konkretnej nazwy funkcjonalności ani obowiązkowego pola etapu. Para nazwy funkcjonalności i lokalnego numeru identyfikuje zadanie. Projekty z mapą i osobnym cyklem statusów `/wayfinder` pozostają oddzielne.
 - Triage określa, komu przeznaczono zadanie. Wartość `done` oznacza ukończenie zgodnie z praktyką istniejącego trackera. Agent wybiera `ready-for-agent` dopiero wtedy, gdy wszyscy poprzednicy mają `done`. Walidacja wykrywa także brakujące cele, cykle i niejednoznaczność numerów.
 - Skill `full-throttle` korzysta z `pnpm tracker` przy planowaniu i z `$verify` przy odtwarzaniu błędów oraz sprawdzaniu zmian. Po rozpoznaniu zakresu i możliwych konfliktów przedstawia jeden plan z oczekiwanymi dowodami. Zgody na kod, testy i commity wynikają z polecenia użytkownika i zasad projektu. Zakres nie rozszerza się automatycznie po odblokowaniu następnych zadań.
@@ -237,11 +238,13 @@ Najpierw szukamy istniejącego sprawdzenia. Nowy test wymaga wyraźnej zgody i k
 - Silnik uruchamiamy przez publiczne operacje review. Kontrolujemy zewnętrzne odpowiedzi GitHuba i modelu, korzystając z syntetycznego PR-a, `fauxProvider` i `fauxToolCall` z pi-ai. Rzeczywiste pi-durable, SQLite, system plików, Git i ripgrep wykonują swoją pracę. Każdy przebieg dostaje osobny katalog danych.
 - Granice walidacji diffu, np. 30 i 31 zmienionych linii, można sprawdzić bezpośrednio na plikach z użyciem Gita. Przebieg z Pi sprawdza reakcję silnika na odrzucenie raportu lub błąd techniczny.
 - Przy awarii pierwszy proces musi osiągnąć oznaczony punkt, zanim zostanie przerwany. Drugi proces otwiera tę samą bazę. Dowód uwzględnia tożsamość review, stan zapisu i różnice w licznikach. Anulowanie sygnałem i nagłe zatrzymanie procesu mają osobne przypadki.
-- Polecenia sprawdzamy na świeżym checkoutcie po instalacji z pliku blokady. CI porównuje nazwy wykonanych testów z zestawem bazowym i odrzuca przebieg, jeśli któryś obowiązkowy scenariusz pominięto lub uruchomiono więcej niż raz. Kontrolnie wywołujemy rozbieżność, która powinna zakończyć sprawdzenie błędem.
+- Polecenia sprawdzamy na świeżym checkoutcie po instalacji z pliku blokady. `pnpm test` automatycznie wykrywa pliki `*.test.ts`. Pełny przebieg kończy się błędem m.in. przy pominięciu testu (`skip` lub `todo`), pustym pliku testowym albo powtórzonej nazwie testu.
 - Tracker sprawdzamy na rzeczywistych danych w trybie odczytu oraz syntetycznych projektach z powtarzającymi się numerami i wadliwymi relacjami. Skill `full-throttle` przechodzi oddzielną próbę prowadzoną przez agenta bez wcześniejszego kontekstu.
 - Zamknięcie zadania wymaga artefaktu określonego przed zmianą. Zależnie od zadania jest to diagnostyka, historia zdarzeń, porównanie wyniku lub zapis pracy agenta. Sam kod wyjścia nie pokazuje, czy osiągnięto właściwy warunek.
 
 ### Zestaw bazowy — 35 scenariuszy
+
+Kompletność zestawu potwierdziliśmy przy integracji w [tickecie 20](issues/20-verify-w-ci.md). Uzgodniliśmy, że CI nie porównuje nazw testów z tą tabelą ani z osobną listą w kodzie. Dzięki temu uruchamianie testów pozostaje niezależne od lokalnego trackera, a zmiana nazw scenariuszy nie wymaga synchronizacji dwóch list.
 
 | Ticket | Nazwy testów w `node:test` |
 | --- | --- |
