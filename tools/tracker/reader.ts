@@ -166,6 +166,28 @@ export function toIssueSummary(issue: IssueRecord): IssueSummary {
   };
 }
 
+export function parseDependencyTarget(featureName: string, target: string): { feature: string; number: string } | null {
+  const localMatch = /^(?:\.\/)?(\d+)-[^/]+\.md$/.exec(target);
+
+  if (localMatch && localMatch[1] !== undefined) {
+    return {
+      feature: featureName,
+      number: localMatch[1],
+    };
+  }
+
+  const crossFeatureMatch = /^\.\.\/\.\.\/([^/]+)\/issues\/(\d+)-[^/]+\.md$/.exec(target);
+
+  if (crossFeatureMatch && crossFeatureMatch[1] !== undefined && crossFeatureMatch[2] !== undefined) {
+    return {
+      feature: crossFeatureMatch[1],
+      number: crossFeatureMatch[2],
+    };
+  }
+
+  return null;
+}
+
 function readFeatureIssues(
   repoRoot: string,
   featureName: string,
@@ -429,28 +451,6 @@ function parseSingleDependency(featureName: string, rawItem: string): IssueDepen
     target: null,
     raw: rawItem,
   };
-}
-
-function parseDependencyTarget(featureName: string, target: string): { feature: string; number: string } | null {
-  const localMatch = /^(?:\.\/)?(\d+)-[^/]+\.md$/.exec(target);
-
-  if (localMatch && localMatch[1] !== undefined) {
-    return {
-      feature: featureName,
-      number: localMatch[1],
-    };
-  }
-
-  const crossFeatureMatch = /^\.\.\/\.\.\/([^/]+)\/issues\/(\d+)-[^/]+\.md$/.exec(target);
-
-  if (crossFeatureMatch && crossFeatureMatch[1] !== undefined && crossFeatureMatch[2] !== undefined) {
-    return {
-      feature: crossFeatureMatch[1],
-      number: crossFeatureMatch[2],
-    };
-  }
-
-  return null;
 }
 
 function compareIssues(left: IssueRecord, right: IssueRecord): number {

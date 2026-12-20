@@ -17,6 +17,7 @@ import {
   type FeatureReadiness,
   type IssueBlocker,
 } from "./tracker/readiness.js";
+import { validateTracker, type TrackerValidationReport } from "./tracker/validate.js";
 
 interface FeatureListJson {
   name: string;
@@ -53,6 +54,7 @@ const USAGE = [
   "  pnpm tracker show <feature> <NN> [--json]",
   "  pnpm tracker ready [feature] [--json]",
   "  pnpm tracker blocked [feature] [--json]",
+  "  pnpm tracker validate [--json]",
 ].join("\n");
 
 process.exitCode = main(process.argv.slice(2), process.cwd());
@@ -113,6 +115,10 @@ function main(args: string[], repoRoot: string): number {
 
     if (command === "blocked") {
       return runBlockedCommand(repoRoot, rest, json);
+    }
+
+    if (command === "validate") {
+      return runValidateCommand(repoRoot, rest, json);
     }
 
     console.error(`Unknown command "${command}".\n${USAGE}`);
@@ -251,6 +257,35 @@ function runBlockedCommand(repoRoot: string, args: string[], json: boolean): num
   console.log(formatBlockedText(readiness));
 
   return 0;
+}
+
+function runValidateCommand(repoRoot: string, args: string[], json: boolean): number {
+  if (args.length > 0) {
+    console.error("Usage: pnpm tracker validate [--json]");
+
+    return 1;
+  }
+
+  const snapshot = discoverTracker(repoRoot);
+  const report = validateTracker(snapshot);
+
+  if (json) {
+    console.log(JSON.stringify(report, null, 2));
+
+    return report.valid ? 0 : 1;
+  }
+
+  const text = formatValidateText(report);
+
+  if (report.valid) {
+    console.log(text);
+
+    return 0;
+  }
+
+  console.error(text);
+
+  return 1;
 }
 
 function toFeatureListJson(feature: FeatureTracker): FeatureListJson {
@@ -413,4 +448,22 @@ function formatDependencies(currentFeature: string, dependencies: IssueDependenc
       return dependency.raw;
     })
     .join(", ");
+}
+
+function formatValidateText(report: TrackerValidationReport): string {
+  const featureLabel = report.featuresChecked === 1 ? "1 feature" : `${report.featuresChecked} features`;
+  const issueLabel = report.issuesChecked === 1 ? "1 issue" : `${report.issuesChecked} issues`;
+
+  if (report.valid) {
+    return `Tracker is valid (${featureLabel}, ${issueLabel} checked).`;
+  }
+
+  const errorLabel = report.errors.length === 1 ? "1 error" : `${report.errors.length} errors`;
+  const lines = [`Tracker validation failed with ${errorLabel} (${featureLabel}, ${issueLabel} checked):`];
+
+  for (const error of report.errors) {
+    lines.push(`  - [${error.code}] ${error.sourceId} (${error.filePath}): ${error.message}`);
+  }
+
+  return lines.join("\n");
 }
