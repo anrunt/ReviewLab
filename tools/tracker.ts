@@ -18,6 +18,12 @@ import {
   type IssueBlocker,
 } from "./tracker/readiness.js";
 import { validateTracker, type TrackerValidationReport } from "./tracker/validate.js";
+import {
+  buildFeatureGraph,
+  type FeatureGraph,
+  type GraphDependencyRef,
+  type GraphNode,
+} from "./tracker/graph.js";
 
 interface FeatureListJson {
   name: string;
@@ -55,6 +61,7 @@ const USAGE = [
   "  pnpm tracker ready [feature] [--json]",
   "  pnpm tracker blocked [feature] [--json]",
   "  pnpm tracker validate [--json]",
+  "  pnpm tracker graph <feature>",
 ].join("\n");
 
 process.exitCode = main(process.argv.slice(2), process.cwd());
@@ -119,6 +126,10 @@ function main(args: string[], repoRoot: string): number {
 
     if (command === "validate") {
       return runValidateCommand(repoRoot, rest, json);
+    }
+
+    if (command === "graph") {
+      return runGraphCommand(repoRoot, rest, json);
     }
 
     console.error(`Unknown command "${command}".\n${USAGE}`);
@@ -288,6 +299,36 @@ function runValidateCommand(repoRoot: string, args: string[], json: boolean): nu
   return 1;
 }
 
+function runGraphCommand(repoRoot: string, args: string[], json: boolean): number {
+  if (json) {
+    console.error('The "graph" command does not support --json.\nUsage: pnpm tracker graph <feature>');
+
+    return 1;
+  }
+
+  if (args.length !== 1) {
+    console.error("Usage: pnpm tracker graph <feature>");
+
+    return 1;
+  }
+
+  const [featureName] = args;
+
+  if (featureName === undefined) {
+    console.error("Usage: pnpm tracker graph <feature>");
+
+    return 1;
+  }
+
+  const snapshot = discoverTracker(repoRoot);
+  const feature = findFeature(snapshot, featureName);
+  const graph = buildFeatureGraph(snapshot, feature);
+
+  console.log(formatGraphText(graph));
+
+  return 0;
+}
+
 function toFeatureListJson(feature: FeatureTracker): FeatureListJson {
   return {
     name: feature.name,
@@ -382,6 +423,117 @@ function formatBlockedText(readiness: FeatureReadiness[]): string {
   }
 
   return sections.join("\n\n");
+}
+
+function formatGraphText(graph: FeatureGraph): string {
+  const sections: string[] = [
+    [
+      `${graph.feature} (spec: ${graph.specPath})`,
+      `Direction: "needs" = prerequisites to finish first; "unblocks" = direct dependents (${graph.direction}).`,
+      `Note: ${graph.concurrencyNote}`,
+    ].join("\n"),
+  ];
+
+  const numberWidth = Math.max(2, ...graph.nodes.map((node) => node.number.length));
+  const statusWidth = Math.max(4, ...graph.nodes.map((node) => node.status.length));
+  const titleWidth = Math.min(64, Math.max(5, ...graph.nodes.map((node) => node.title.length)));
+  const needsTexts = new Map<string, string>();
+
+  for (const node of graph.nodes) {
+    needsTexts.set(node.id, formatGraphNeeds(node.dependencies));
+  }
+
+  const needsWidth = Math.min(
+    36,
+    Math.max(1, ...Array.from(needsTexts.values(), (text) => text.length)),
+  );
+
+  const readyLines = ["[Ready now]"];
+
+  if (graph.ready.length === 0) {
+    readyLines.push("  (none)");
+  } else {
+    for (const node of graph.ready) {
+      readyLines.push(formatGraphNodeLine(node, needsTexts.get(node.id) ?? "-", numberWidth, statusWidth, titleWidth, needsWidth));
+    }
+  }
+
+  sections.push(readyLines.join("\n"));
+
+  for (const wave of graph.nextWaves) {
+    const waveLines = [`[Next: Wave ${wave.wave}]`];
+
+    for (const node of wave.nodes) {
+      waveLines.push(formatGraphNodeLine(node, needsTexts.get(node.id) ?? "-", numberWidth, statusWidth, titleWidth, needsWidth));
+    }
+
+    sections.push(waveLines.join("\n"));
+  }
+
+  if (graph.nonAgent.length > 0) {
+    const lines = ["[Non-agent / blocked by non-agent]"];
+
+    for (const node of graph.nonAgent) {
+      lines.push(formatGraphNodeLine(node, needsTexts.get(node.id) ?? "-", numberWidth, statusWidth, titleWidth, needsWidth));
+    }
+
+    sections.push(lines.join("\n"));
+  }
+
+  if (graph.done.length > 0) {
+    const lines = ["[Done]"];
+
+    for (const node of graph.done) {
+      lines.push(formatGraphNodeLine(node, needsTexts.get(node.id) ?? "-", numberWidth, statusWidth, titleWidth, needsWidth));
+    }
+
+    sections.push(lines.join("\n"));
+  }
+
+  return sections.join("\n\n");
+}
+
+function formatGraphNodeLine(
+  node: GraphNode,
+  needsText: string,
+  numberWidth: number,
+  statusWidth: number,
+  titleWidth: number,
+  needsWidth: number,
+): string {
+  const numberPart = node.number.padEnd(numberWidth);
+  const statusPart = node.status.padEnd(statusWidth);
+  const titlePart = node.title.padEnd(titleWidth);
+  const needsPart = `needs: ${needsText}`.padEnd(needsWidth + 7);
+  const unblocksText = node.dependents.length === 0 ? "-" : node.dependents.map((dep) => dep.number).join(", ");
+
+  return `  ${numberPart}  ${statusPart}  ${titlePart}  ${needsPart}  unblocks: ${unblocksText}`;
+}
+
+function formatGraphNeeds(dependencies: GraphDependencyRef[]): string {
+  if (dependencies.length === 0) {
+    return "-";
+  }
+
+  return dependencies
+    .map((dependency) => {
+      const ref = dependency.external ? dependency.id : dependency.number;
+
+      if (dependency.status === "done") {
+        return `${ref} (done)`;
+      }
+
+      if (dependency.status !== "ready-for-agent") {
+        return `${ref} (${dependency.status})`;
+      }
+
+      if (dependency.external) {
+        return `${ref} (external)`;
+      }
+
+      return ref;
+    })
+    .join(", ");
 }
 
 function formatBlocker(currentFeature: string, blocker: IssueBlocker): string {
