@@ -1,0 +1,50 @@
+---
+name: full-throttle
+description: Plan parallel work and pull requests for a local tracker feature, stage or selection of tickets.
+---
+
+# Full Throttle
+
+Plan in the current thread. Keep the repository and tracker unchanged.
+Leave delegation, worktrees and PR creation for execution after approval.
+
+## 1. Establish scope
+
+Follow `AGENTS.md`. Run `pnpm tracker validate` first. On failure, report
+the diagnostic and stop.
+
+Run `pnpm tracker graph <feature>` and read the spec it lists.
+For a stage, identify its tickets with `pnpm tracker list <feature>`.
+Read each selected ticket with `pnpm tracker show <feature> <NN>`.
+
+Schedule only tickets under `Ready now` for immediate work. Show later
+groups with their prerequisites, flag human decisions and skip completed work.
+Keep outside dependencies out of scope unless the user expands it.
+
+## 2. Plan ownership and PRs
+
+Inspect the affected code, callers and local changes. For each parallel
+group, identify shared files and API contracts. Give overlapping edits one
+owner. Sequence work when one change needs another's interface.
+
+Plan isolated T3 worktrees for parallel workers using Antigravity
+`gemini-4-neon`. Flag unavailability instead of switching models.
+The lead owns integration, verification and tracker updates.
+
+Default to one PR per ticket. Justify combining tickets when reviewing or
+reverting them together makes sense. Name each PR's base. Stack dependent
+PRs on verified predecessors and recheck them if the base changes.
+`done` requires acceptance evidence and a passing integrated `pnpm check`
+on the working branch. Track merge status separately.
+
+## 3. Present one plan
+
+For each ticket, name the owner, affected files and acceptance criteria.
+Explain what will change and why. Use `$verify` to identify existing tests,
+reproduction steps and expected evidence. Leave test runs for execution.
+Show parallel groups, conflict resolutions and PR assignments.
+
+List granted and missing permissions for edits, delegation, writing tests,
+commits, pushes, opening PRs and merging. Writing tests and committing
+require explicit user requests. Preserve prior grants and ask once for
+approval of the proposed actions. Stop at the plan.
