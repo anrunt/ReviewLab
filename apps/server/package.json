@@ -1,0 +1,15 @@
+{
+  "name": "@review-lab/server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cd ../.. && tsx --env-file-if-exists=.env apps/server/src/index.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.13",
+    "@review-lab/reviewer": "workspace:*",
+    "hono": "^5.0.3",
+    "zod": "^4.6.5"
+  }
+}

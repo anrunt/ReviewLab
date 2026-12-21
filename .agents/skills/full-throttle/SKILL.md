@@ -27,8 +27,7 @@ Inspect the affected code, callers and local changes. For each parallel
 group, identify shared files and API contracts. Give overlapping edits one
 owner. Sequence work when one change needs another's interface.
 
-Plan isolated T3 worktrees for parallel workers using Antigravity
-`gemini-4-neon`. Flag unavailability instead of switching models.
+Plan isolated T3 worktrees for parallel workers.
 The lead owns integration, verification and tracker updates.
 
 Default to one PR per ticket. Justify combining tickets when reviewing or

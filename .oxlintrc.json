@@ -17,6 +17,8 @@
   },
   "ignorePatterns": [
     "dist/**",
+    "apps/web/dist/**",
+    "apps/web/src/routeTree.gen.ts",
     "tools/oxlint/anti-slop/**"
   ],
   "rules": {

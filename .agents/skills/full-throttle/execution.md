@@ -8,8 +8,7 @@ Refresh `pnpm tracker graph <feature>`. Pick approved tickets under
 serialize conflicting work.
 
 Delegate approved independent work via T3's `delegate_task` with
-`mode: async`, `isolation: worktree` and the planned model
-(`target.options.thought_level: high`). Keep task IDs and follow T3's
+`mode: async` and `isolation: worktree`. Keep task IDs and follow T3's
 `next` instructions. Read results with `task_status` on completion
 notifications. Never poll active tasks.
 

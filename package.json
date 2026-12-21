@@ -5,9 +5,13 @@
   "description": "",
   "scripts": {
     "dev": "tsx --env-file-if-exists=.env apps/cli/src/cli.ts",
+    "dev:server": "pnpm --filter @review-lab/server dev",
+    "dev:web": "pnpm --filter @review-lab/web dev",
+    "dev:app": "pnpm --parallel --filter @review-lab/server --filter @review-lab/web run dev",
+    "build:web": "pnpm --filter @review-lab/web build",
     "lint": "oxlint . --max-warnings 0",
     "lint:fix": "oxlint . --fix --max-warnings 0",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && pnpm --filter @review-lab/web typecheck",
     "test": "node --import tsx tools/test.ts",
     "tracker": "node --import tsx tools/tracker.ts",
     "check": "pnpm run lint && pnpm run typecheck && pnpm run test"
@@ -26,7 +30,7 @@
   "type": "module",
   "devDependencies": {
     "@oxlint/plugins": "1.82.0",
-    "@types/node": "^24.19.1",
+    "@types/node": "^26.6.12",
     "oxlint": "1.82.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"

@@ -14,3 +14,5 @@ dist/
 *.sqlite
 *.sqlite-*
 **/conversations.lock/
+
+apps/web/src/routeTree.gen.ts

@@ -10,5 +10,5 @@
     "types": ["node"]
   },
   "include": ["apps/*/**/*.ts", "packages/*/**/*.ts", "tools/**/*.ts"],
-  "exclude": ["**/node_modules", "tools/oxlint/anti-slop/**"]
+  "exclude": ["**/node_modules", "apps/web", "tools/oxlint/anti-slop/**"]
 }
