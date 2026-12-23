@@ -13,4 +13,5 @@ Status: ready-for-agent
 - [ ] Polecenie administracyjne `reset-password` działa przez Docker Compose w działającej usłudze `server`, również w sesji SSH.
 - [ ] Polecenie wymaga dwukrotnego podania nowego hasła bez wyświetlania znaków. Różne wartości lub anulowanie pozostawiają poprzednie hasło bez zmian.
 - [ ] Po sukcesie stare hasło i wszystkie dotychczasowe sesje przestają działać. Nowe hasło umożliwia logowanie również po restarcie.
+- [ ] Sprawdzono obie kolejności zakończenia logowania starym hasłem i resetu. Jeśli serwer zapisał sesję przed resetem, reset ją unieważnia. Jeśli reset zakończył się podczas weryfikacji starego hasła lub przed zapisem sesji, serwer odrzuca logowanie i nie wydaje sesji.
 - [ ] Reset zachowuje stan pierwszej konfiguracji, ustawienia integracji, zlecenia i dane review.

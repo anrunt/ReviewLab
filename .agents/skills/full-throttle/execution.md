@@ -84,3 +84,9 @@ failures, blockers, decisions and newly available work.
 Summarize applied simplifications. For each unresolved suggestion, name
 the reviewer model, explain the trade-off, recommend an option and ask
 the user for a decision.
+
+## 4. Walk through the implementation
+
+If the work included code changes, follow [walkthrough.md](walkthrough.md) once
+in the lead thread, immediately after the final report. Skip this step
+if the user requests a brief summary or opts out of the walkthrough.
