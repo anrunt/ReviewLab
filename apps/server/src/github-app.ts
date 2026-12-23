@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Hono, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { Octokit } from "octokit";
+import { hasAdminSession } from "./admin-session.js";
 import { z } from "zod";
 import {
   consumeGitHubAppRegistration,
@@ -58,22 +59,14 @@ type ManifestExchangeResult =
   | { status: "exchange_failed" }
   | { status: "invalid_response" };
 
-export type GitHubAppOptions = {
-  apiBaseUrl?: string;
-  webOrigin?: string;
-};
-
 export function registerGitHubApp(
   app: Hono,
   database: DatabaseSync,
   publicUrl: URL,
   requireAdmin: MiddlewareHandler<{ Variables: { adminToken: string } }>,
   requireJson: MiddlewareHandler,
-  options?: GitHubAppOptions,
+  apiBaseUrl = defaultGitHubApiBaseUrl,
 ) {
-  const apiBaseUrl = options?.apiBaseUrl ?? defaultGitHubApiBaseUrl;
-  const webOrigin = options?.webOrigin ?? defaultGitHubWebOrigin;
-
   const limitManifestBody = bodyLimit({
     maxSize: 4 * 1024,
     onError: context => context.json({ error: "Request too large." }, 413),
@@ -117,33 +110,21 @@ export function registerGitHubApp(
     const state = randomBytes(32).toString("base64url");
     const expiresAt = Date.now() + registrationLifetimeMs;
 
-    const saved = input.data.accountType === "organization"
-      ? saveGitHubAppRegistration(database, {
-        stateDigest: digestToken(state),
-        sessionTokenDigest: digestToken(context.var.adminToken),
-        accountType: "organization",
-        organization: input.data.organization,
-        webhookUrl,
-        expiresAt,
-      })
-      : saveGitHubAppRegistration(database, {
-        stateDigest: digestToken(state),
-        sessionTokenDigest: digestToken(context.var.adminToken),
-        accountType: "personal",
-        organization: null,
-        webhookUrl,
-        expiresAt,
-      });
+    const organization = input.data.accountType === "organization" ? input.data.organization : null;
+
+    const saved = saveGitHubAppRegistration(database, {
+      stateDigest: digestToken(state),
+      sessionTokenDigest: digestToken(context.var.adminToken),
+      organization,
+      webhookUrl,
+      expiresAt,
+    });
 
     if (!saved) {
       return context.json({ error: "A GitHub App is already registered for this instance." }, 409);
     }
 
-    const actionUrl = buildGitHubManifestActionUrl(
-      webOrigin,
-      state,
-      input.data.accountType === "organization" ? input.data.organization : null,
-    );
+    const actionUrl = buildGitHubManifestActionUrl(defaultGitHubWebOrigin, state, organization);
 
     const manifest = JSON.stringify({
       name: "Review Lab",
@@ -185,7 +166,6 @@ export function registerGitHubApp(
       database,
       digestToken(query.data.state),
       digestToken(context.var.adminToken),
-      Date.now(),
     );
 
     if (!registration) {
@@ -202,12 +182,16 @@ export function registerGitHubApp(
       return context.json({ error: "Received an incomplete GitHub App registration response." }, 502);
     }
 
-    if (registration.accountType === "personal" && exchanged.app.owner.type !== "User") {
+    if (!hasAdminSession(database, context.var.adminToken)) {
+      return context.json({ error: "Sign in required." }, 401);
+    }
+
+    if (registration.organization === null && exchanged.app.owner.type !== "User") {
       return context.json({ error: "GitHub App owner did not match the selected account." }, 502);
     }
 
     if (
-      registration.accountType === "organization"
+      registration.organization !== null
       && (
         exchanged.app.owner.type !== "Organization"
         || exchanged.app.owner.login.toLowerCase() !== registration.organization.toLowerCase()

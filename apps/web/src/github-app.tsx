@@ -92,7 +92,7 @@ export function GitHubAppSection() {
   }
 
   return (
-    <section className="mt-8 border-t border-slate-200 pt-6" aria-labelledby="github-app-heading">
+    <section className="mt-6 border-t border-slate-200 pt-6" aria-labelledby="github-app-heading">
       <h2 id="github-app-heading" className="text-lg font-semibold tracking-tight">GitHub App</h2>
       {loadState.status === "loading" && (
         <p className="mt-2 text-sm text-slate-600">Checking GitHub App status…</p>
@@ -191,7 +191,7 @@ function RegistrationForm({
 
       const parsed = manifestResponseSchema.safeParse(await response.json());
 
-      if (!parsed.success || new URL(parsed.data.actionUrl).protocol !== "https:") {
+      if (!parsed.success || new URL(parsed.data.actionUrl).origin !== "https://github.com") {
         setPending(false);
         setError("Received an unexpected manifest response from the server.");
 
@@ -275,7 +275,7 @@ function RegistrationForm({
             disabled={pending}
             className="mt-4 w-full cursor-pointer rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-indigo-600 disabled:cursor-wait disabled:opacity-70"
           >
-            {pending ? "Preparing registration…" : "Register GitHub App on GitHub"}
+            {pending ? "Preparing registration…" : "Register on GitHub"}
           </button>
         </form>
       )}
@@ -297,7 +297,7 @@ function NeedsInstallationView({
       <p className="mt-2 text-sm leading-6 text-slate-600">
         Your private GitHub App is registered. No repositories are covered by automatic review until you install it.
       </p>
-      <dl className="mt-4 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
+      <dl className="mt-4 wrap-anywhere space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
         <div className="flex justify-between gap-4">
           <dt className="text-slate-600">App</dt>
           <dd className="font-medium text-slate-900">{app.name} ({app.slug})</dd>

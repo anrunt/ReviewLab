@@ -38,82 +38,27 @@ const gitHubAppTablesSql = `
   ) STRICT;
 `;
 
-const gitHubAppSummaryRowSchema = z.object({
-  app_id: z.number().int().positive(),
+const appSummaryColumns = `
+  app_id AS appId, slug, name, html_url AS htmlUrl, owner_id AS ownerId,
+  owner_login AS ownerLogin, owner_type AS ownerType, webhook_url AS webhookUrl, created_at AS createdAt
+`;
+
+const appSummary = z.object({
+  appId: z.number().int().positive(),
   slug: z.string().min(1),
   name: z.string().min(1),
-  html_url: z.string().min(1),
-  owner_id: z.number().int().positive(),
-  owner_login: z.string().min(1),
-  owner_type: z.enum(["User", "Organization"]),
-  webhook_url: z.string().min(1),
-  created_at: z.string().min(1),
+  htmlUrl: z.url(),
+  ownerId: z.number().int().positive(),
+  ownerLogin: z.string().min(1),
+  ownerType: z.enum(["User", "Organization"]),
+  webhookUrl: z.url(),
+  createdAt: z.string().min(1),
 });
 
-const gitHubAppCredentialsRowSchema = gitHubAppSummaryRowSchema.extend({
-  private_key: z.string().min(1),
-  webhook_secret: z.string().min(1),
+const appCredentials = appSummary.extend({
+  privateKey: z.string().min(1),
+  webhookSecret: z.string().min(1),
 });
-
-const consumedRegistrationRowSchema = z.discriminatedUnion("account_type", [
-  z.object({
-    account_type: z.literal("personal"),
-    organization: z.null(),
-    webhook_url: z.string().min(1),
-  }),
-  z.object({
-    account_type: z.literal("organization"),
-    organization: z.string().min(1),
-    webhook_url: z.string().min(1),
-  }),
-]);
-
-export type GitHubAppSummary = {
-  appId: number;
-  slug: string;
-  name: string;
-  htmlUrl: string;
-  ownerId: number;
-  ownerLogin: string;
-  ownerType: "User" | "Organization";
-  webhookUrl: string;
-  createdAt: string;
-};
-
-export type GitHubAppCredentials = GitHubAppSummary & {
-  privateKey: string;
-  webhookSecret: string;
-};
-
-export type NewGitHubAppRegistration =
-  | {
-    stateDigest: string;
-    sessionTokenDigest: string;
-    accountType: "personal";
-    organization: null;
-    webhookUrl: string;
-    expiresAt: number;
-  }
-  | {
-    stateDigest: string;
-    sessionTokenDigest: string;
-    accountType: "organization";
-    organization: string;
-    webhookUrl: string;
-    expiresAt: number;
-  };
-
-export type ConsumedGitHubAppRegistration =
-  | {
-    accountType: "personal";
-    organization: null;
-    webhookUrl: string;
-  }
-  | {
-    accountType: "organization";
-    organization: string;
-    webhookUrl: string;
-  };
 
 export function openDatabase(dataDir: string) {
   const path = join(dataDir, "server.sqlite");
@@ -214,198 +159,67 @@ export function hasGitHubApp(database: DatabaseSync): boolean {
   return database.prepare("SELECT id FROM github_app WHERE id = 1").get() !== undefined;
 }
 
-export function getGitHubAppSummary(database: DatabaseSync): GitHubAppSummary | undefined {
+export function getGitHubAppSummary(database: DatabaseSync) {
+  const row = database.prepare(`SELECT ${appSummaryColumns} FROM github_app WHERE id = 1`).get();
+
+  return row && appSummary.parse(row);
+}
+
+export function getGitHubAppCredentials(database: DatabaseSync) {
   const row = database.prepare(`
-    SELECT app_id, slug, name, html_url, owner_id, owner_login, owner_type, webhook_url, created_at
-    FROM github_app
-    WHERE id = 1
+    SELECT ${appSummaryColumns}, private_key AS privateKey, webhook_secret AS webhookSecret
+    FROM github_app WHERE id = 1
   `).get();
 
-  if (!row) {
-    return undefined;
-  }
-
-  const parsed = gitHubAppSummaryRowSchema.parse(row);
-
-  return {
-    appId: parsed.app_id,
-    slug: parsed.slug,
-    name: parsed.name,
-    htmlUrl: parsed.html_url,
-    ownerId: parsed.owner_id,
-    ownerLogin: parsed.owner_login,
-    ownerType: parsed.owner_type,
-    webhookUrl: parsed.webhook_url,
-    createdAt: parsed.created_at,
-  };
+  return row && appCredentials.parse(row);
 }
 
-export function getGitHubAppCredentials(database: DatabaseSync): GitHubAppCredentials | undefined {
-  const row = database.prepare(`
-    SELECT app_id, slug, name, html_url, owner_id, owner_login, owner_type, webhook_url, private_key, webhook_secret, created_at
-    FROM github_app
-    WHERE id = 1
-  `).get();
+export function saveGitHubAppRegistration(database: DatabaseSync, registration: {
+  stateDigest: string;
+  sessionTokenDigest: string;
+  organization: string | null;
+  webhookUrl: string;
+  expiresAt: number;
+}) {
+  const result = database.prepare(`
+    INSERT OR REPLACE INTO github_app_registration
+      (id, state_digest, session_token_digest, account_type, organization, webhook_url, expires_at)
+    SELECT 1, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM github_app)
+  `).run(
+    registration.stateDigest,
+    registration.sessionTokenDigest,
+    registration.organization ? "organization" : "personal",
+    registration.organization,
+    registration.webhookUrl,
+    registration.expiresAt,
+  );
 
-  if (!row) {
-    return undefined;
-  }
-
-  const parsed = gitHubAppCredentialsRowSchema.parse(row);
-
-  return {
-    appId: parsed.app_id,
-    slug: parsed.slug,
-    name: parsed.name,
-    htmlUrl: parsed.html_url,
-    ownerId: parsed.owner_id,
-    ownerLogin: parsed.owner_login,
-    ownerType: parsed.owner_type,
-    webhookUrl: parsed.webhook_url,
-    privateKey: parsed.private_key,
-    webhookSecret: parsed.webhook_secret,
-    createdAt: parsed.created_at,
-  };
+  return result.changes === 1;
 }
 
-export function saveGitHubAppRegistration(
-  database: DatabaseSync,
-  registration: NewGitHubAppRegistration,
-): boolean {
-  database.exec("BEGIN");
-
-  try {
-    if (hasGitHubApp(database)) {
-      database.exec("ROLLBACK");
-
-      return false;
-    }
-
-    database.prepare(`
-      INSERT INTO github_app_registration (
-        id,
-        state_digest,
-        session_token_digest,
-        account_type,
-        organization,
-        webhook_url,
-        expires_at
-      ) VALUES (1, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        state_digest = excluded.state_digest,
-        session_token_digest = excluded.session_token_digest,
-        account_type = excluded.account_type,
-        organization = excluded.organization,
-        webhook_url = excluded.webhook_url,
-        expires_at = excluded.expires_at
-    `).run(
-      registration.stateDigest,
-      registration.sessionTokenDigest,
-      registration.accountType,
-      registration.organization,
-      registration.webhookUrl,
-      registration.expiresAt,
-    );
-
-    database.exec("COMMIT");
-
-    return true;
-  } catch (error) {
-    if (database.isTransaction) {
-      database.exec("ROLLBACK");
-    }
-
-    throw error;
-  }
-}
-
-export function consumeGitHubAppRegistration(
-  database: DatabaseSync,
-  stateDigest: string,
-  sessionTokenDigest: string,
-  now: number,
-): ConsumedGitHubAppRegistration | undefined {
+export function consumeGitHubAppRegistration(database: DatabaseSync, stateDigest: string, sessionTokenDigest: string) {
   const row = database.prepare(`
     DELETE FROM github_app_registration
-    WHERE id = 1
-      AND state_digest = ?
-      AND session_token_digest = ?
-      AND expires_at > ?
-    RETURNING account_type, organization, webhook_url
-  `).get(stateDigest, sessionTokenDigest, now);
+    WHERE id = 1 AND state_digest = ? AND session_token_digest = ? AND expires_at > ?
+    RETURNING organization, webhook_url AS webhookUrl
+  `).get(stateDigest, sessionTokenDigest, Date.now());
 
-  if (!row) {
-    return undefined;
-  }
-
-  const parsed = consumedRegistrationRowSchema.parse(row);
-
-  if (parsed.account_type === "organization") {
-    return {
-      accountType: "organization",
-      organization: parsed.organization,
-      webhookUrl: parsed.webhook_url,
-    };
-  }
-
-  return {
-    accountType: "personal",
-    organization: null,
-    webhookUrl: parsed.webhook_url,
-  };
+  return row && z.object({ organization: z.string().nullable(), webhookUrl: z.url() }).parse(row);
 }
 
-export function saveGitHubApp(database: DatabaseSync, app: GitHubAppCredentials): boolean {
-  database.exec("BEGIN");
+export function saveGitHubApp(database: DatabaseSync, app: z.infer<typeof appCredentials>) {
+  const result = database.prepare(`
+    INSERT INTO github_app (
+      id, app_id, slug, name, html_url, owner_id, owner_login, owner_type,
+      webhook_url, private_key, webhook_secret, created_at
+    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO NOTHING
+  `).run(
+    app.appId, app.slug, app.name, app.htmlUrl, app.ownerId, app.ownerLogin,
+    app.ownerType, app.webhookUrl, app.privateKey, app.webhookSecret, app.createdAt,
+  );
 
-  try {
-    const result = database.prepare(`
-      INSERT INTO github_app (
-        id,
-        app_id,
-        slug,
-        name,
-        html_url,
-        owner_id,
-        owner_login,
-        owner_type,
-        webhook_url,
-        private_key,
-        webhook_secret,
-        created_at
-      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO NOTHING
-    `).run(
-      app.appId,
-      app.slug,
-      app.name,
-      app.htmlUrl,
-      app.ownerId,
-      app.ownerLogin,
-      app.ownerType,
-      app.webhookUrl,
-      app.privateKey,
-      app.webhookSecret,
-      app.createdAt,
-    );
-
-    if (result.changes === 0) {
-      database.exec("ROLLBACK");
-
-      return false;
-    }
-
-    database.prepare("DELETE FROM github_app_registration").run();
-    database.exec("COMMIT");
-
-    return true;
-  } catch (error) {
-    if (database.isTransaction) {
-      database.exec("ROLLBACK");
-    }
-
-    throw error;
-  }
+  return result.changes === 1;
 }
 
 function prepareDatabaseFile(path: string) {
@@ -457,39 +271,18 @@ function validateAndMigrateDatabase(database: DatabaseSync) {
     throw new Error("Database integrity check failed.");
   }
 
-  validateV2Tables(database);
-
-  if (version === 2) {
-    migrateV2ToV3(database);
-  }
-
-  validateV3Tables(database);
-}
-
-function validateV2Tables(database: DatabaseSync) {
   database.prepare("SELECT id, password_hash FROM administrator LIMIT 1").get();
   database.prepare("SELECT token_digest, expires_at FROM admin_session LIMIT 1").get();
-}
 
-function migrateV2ToV3(database: DatabaseSync) {
-  database.exec("BEGIN");
-
-  try {
+  if (version === 2) {
     database.exec(`
+      BEGIN;
       ${gitHubAppTablesSql}
       PRAGMA user_version = ${schemaVersion};
+      COMMIT;
     `);
-    database.exec("COMMIT");
-  } catch (error) {
-    if (database.isTransaction) {
-      database.exec("ROLLBACK");
-    }
-
-    throw error;
   }
-}
 
-function validateV3Tables(database: DatabaseSync) {
   database.prepare(`
     SELECT id, state_digest, session_token_digest, account_type, organization, webhook_url, expires_at
     FROM github_app_registration

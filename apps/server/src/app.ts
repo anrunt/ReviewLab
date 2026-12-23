@@ -14,11 +14,18 @@ import {
   saveAdminSession,
 } from "./admin-session.js";
 import { createAdministrator, getAdministratorPasswordHash, hasAdministrator } from "./database.js";
+import { registerGitHubApp } from "./github-app.js";
 import { LoginAttempts } from "./login-attempts.js";
 import { hashPassword } from "./password.js";
 import { type Setup, setupSessionSeconds } from "./setup.js";
 
-export function createApp(database: DatabaseSync, publicUrl: URL, setup: Setup, webRoot?: string) {
+export function createApp(
+  database: DatabaseSync,
+  publicUrl: URL,
+  setup: Setup,
+  webRoot?: string,
+  githubApiBaseUrl?: string,
+) {
   const app = new Hono();
   const loginAttempts = new LoginAttempts();
   const secure = publicUrl.protocol === "https:";
@@ -156,6 +163,8 @@ export function createApp(database: DatabaseSync, publicUrl: URL, setup: Setup, 
 
     return context.body(null, 204);
   });
+
+  registerGitHubApp(app, database, publicUrl, requireAdminSession(database), requirePanelJson(publicUrl), githubApiBaseUrl);
 
   app.all("/api/*", context => context.json({ error: "Unknown API operation." }, 404));
 

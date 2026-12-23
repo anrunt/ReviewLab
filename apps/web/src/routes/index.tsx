@@ -1,5 +1,6 @@
 import { createFileRoute, redirect, useRouter, useRouterState } from "@tanstack/react-router";
 import { useActionState } from "react";
+import { GitHubAppSection } from "../github-app";
 import { loadConfiguredStatus } from "../auth-status";
 
 export const Route = createFileRoute("/")({
@@ -51,7 +52,7 @@ function AdministratorPanel() {
   }, "");
 
   return (
-    <>
+    <div className="flex flex-col [&>form]:order-last">
       <p className="flex items-center gap-2 text-sm font-medium text-emerald-700">
         <span className="size-2 rounded-full bg-emerald-500" />
         Server connected
@@ -68,7 +69,8 @@ function AdministratorPanel() {
           {pending ? "Logging out…" : "Log out"}
         </button>
       </form>
-    </>
+      <GitHubAppSection />
+    </div>
   );
 }
 

@@ -6,9 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import { Hono, type MiddlewareHandler } from "hono";
-import { getCookie } from "hono/cookie";
-import { createMiddleware } from "hono/factory";
+import { createApp } from "../src/app.js";
 import { z } from "zod";
 import {
   createAdminSession,
@@ -22,7 +20,7 @@ import {
   hasAdministrator,
   openDatabase,
 } from "../src/database.js";
-import { registerGitHubApp } from "../src/github-app.js";
+import { Setup } from "../src/setup.js";
 
 const publicOrigin = "https://review.example.com";
 
@@ -427,7 +425,7 @@ test("github-app:migrates-v2-database-preserving-users-and-sessions", async (t) 
   }));
 
   const publicUrl = new URL(publicOrigin);
-  const app = buildTestApp(migrated, publicUrl, github.baseUrl);
+  const app = createApp(migrated, publicUrl, new Setup(directory), undefined, github.baseUrl);
   const cookie = `admin_session=${session.token}`;
 
   const manifestResponse = await app.request("/api/github-app/manifest", {
@@ -482,7 +480,7 @@ function createGitHubAppHarness(t: TestContext, origin: string, githubApiBaseUrl
   let database = openDatabase(directory);
   t.after(() => database.close());
 
-  let app = buildTestApp(database, publicUrl, githubApiBaseUrl);
+  let app = createApp(database, publicUrl, new Setup(directory), undefined, githubApiBaseUrl);
 
   function createSession() {
     const session = createAdminSession();
@@ -510,7 +508,7 @@ function createGitHubAppHarness(t: TestContext, origin: string, githubApiBaseUrl
   function restart() {
     database.close();
     database = openDatabase(directory);
-    app = buildTestApp(database, publicUrl, githubApiBaseUrl);
+    app = createApp(database, publicUrl, new Setup(directory), undefined, githubApiBaseUrl);
 
     return { database, app, get, post };
   }
@@ -527,45 +525,6 @@ function createGitHubAppHarness(t: TestContext, origin: string, githubApiBaseUrl
     post,
     restart,
   };
-}
-
-function buildTestApp(database: DatabaseSync, publicUrl: URL, githubApiBaseUrl: string) {
-  const app = new Hono();
-
-  const requireAdmin = createMiddleware<{ Variables: { adminToken: string } }>(async (context, next) => {
-    const token = getCookie(context, "admin_session");
-
-    if (!token || !hasAdminSession(database, token)) {
-      return context.json({ error: "Sign in required." }, 401);
-    }
-
-    context.set("adminToken", token);
-    await next();
-  });
-
-  const requireJson: MiddlewareHandler = async (context, next) => {
-    context.header("Cache-Control", "no-store");
-
-    if (context.req.header("Origin") !== publicUrl.origin) {
-      return context.json({ error: "Invalid request origin." }, 403);
-    }
-
-    const type = context.req.header("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
-
-    if (type !== "application/json") {
-      return context.json({ error: "Expected application/json." }, 415);
-    }
-
-    await next();
-  };
-
-  registerGitHubApp(app, database, publicUrl, requireAdmin, requireJson, {
-    apiBaseUrl: githubApiBaseUrl,
-  });
-
-  app.all("/api/*", context => context.json({ error: "Unknown API operation." }, 404));
-
-  return app;
 }
 
 async function startMockGitHub(
