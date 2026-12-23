@@ -24,7 +24,12 @@ function PanelPage() {
     return <StatusUnavailable />;
   }
 
-  return <AdministratorPanel />;
+  return (
+    <>
+      <AdministratorPanel />
+      <OpenAISection />
+    </>
+  );
 }
 
 function AdministratorPanel() {
@@ -59,7 +64,6 @@ function AdministratorPanel() {
       </p>
       <h1 className="mt-4 text-2xl font-semibold tracking-tight">Administrator panel</h1>
       <p className="mt-2 leading-6 text-slate-600">You’re signed in as the administrator of this Review Lab instance.</p>
-      <OpenAISection />
       <form action={logout}>
         <p role="alert" className="mt-3 text-sm text-red-700 empty:hidden">{error}</p>
         <button
