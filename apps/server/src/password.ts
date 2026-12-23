@@ -1,28 +1,47 @@
-import { argon2, randomBytes } from "node:crypto";
+import { argon2, randomBytes, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 
 const deriveKey = promisify(argon2);
 
+const parameters = { memory: 64 * 1024, passes: 3, parallelism: 4, tagLength: 32 };
+
+const prefix = `$argon2id$v=19$m=${parameters.memory},t=${parameters.passes},p=${parameters.parallelism}$`;
+
 export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16);
-  const memory = 64 * 1024;
-  const passes = 3;
-  const parallelism = 4;
+  const key = await derivePasswordKey(password, salt);
 
-  const key = await deriveKey("argon2id", {
-    message: password,
-    nonce: salt,
-    memory,
-    passes,
-    parallelism,
-    tagLength: 32,
-  });
+  return `${prefix}${encode(salt)}$${encode(key)}`;
+}
 
-  return [
-    "$argon2id",
-    "v=19",
-    `m=${memory},t=${passes},p=${parallelism}`,
-    salt.toString("base64").replaceAll("=", ""),
-    key.toString("base64").replaceAll("=", ""),
-  ].join("$");
+export async function verifyPassword(password: string, passwordHash: string): Promise<boolean> {
+  if (!passwordHash.startsWith(prefix)) {
+    return false;
+  }
+
+  const [encodedSalt, encodedKey, extra] = passwordHash.slice(prefix.length).split("$");
+
+  if (!encodedSalt || !encodedKey || extra !== undefined) {
+    return false;
+  }
+
+  const salt = Buffer.from(encodedSalt, "base64");
+  const expected = Buffer.from(encodedKey, "base64");
+
+  if (salt.length !== 16 || expected.length !== parameters.tagLength ||
+      encode(salt) !== encodedSalt || encode(expected) !== encodedKey) {
+    return false;
+  }
+
+  const actual = await derivePasswordKey(password, salt);
+
+  return timingSafeEqual(actual, expected);
+}
+
+function derivePasswordKey(password: string, salt: Buffer) {
+  return deriveKey("argon2id", { ...parameters, message: password, nonce: salt });
+}
+
+function encode(bytes: Buffer) {
+  return bytes.toString("base64").replaceAll("=", "");
 }

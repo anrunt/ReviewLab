@@ -1,14 +1,10 @@
 import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { useState, type SubmitEvent } from "react";
-import { loadStatus } from "../auth-status";
+import { loadSetupStatus } from "../auth-status";
 
 export const Route = createFileRoute("/setup_/password")({
   loader: async () => {
-    const status = await loadStatus();
-
-    if (status?.configured) {
-      throw redirect({ to: "/", replace: true });
-    }
+    const status = await loadSetupStatus();
 
     if (status && !status.setupInProgress) {
       throw redirect({ to: "/setup", replace: true });

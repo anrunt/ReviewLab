@@ -13,6 +13,11 @@ export function createAdminSession() {
   };
 }
 
+export function saveAdminSession(database: DatabaseSync, session: { digest: string; expiresAt: number }) {
+  database.prepare("INSERT INTO admin_session (token_digest, expires_at) VALUES (?, ?)")
+    .run(session.digest, session.expiresAt);
+}
+
 export function hasAdminSession(database: DatabaseSync, token: string | undefined): boolean {
   if (!token) {
     return false;
@@ -22,6 +27,10 @@ export function hasAdminSession(database: DatabaseSync, token: string | undefine
     .get(digestSessionToken(token), Date.now());
 
   return session !== undefined;
+}
+
+export function revokeAdminSession(database: DatabaseSync, token: string) {
+  database.prepare("DELETE FROM admin_session WHERE token_digest = ?").run(digestSessionToken(token));
 }
 
 function digestSessionToken(token: string) {

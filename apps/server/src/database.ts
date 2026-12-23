@@ -1,6 +1,7 @@
 import { chmodSync, closeSync, fchmodSync, mkdirSync, openSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { saveAdminSession } from "./admin-session.js";
 
 const applicationId = 0x524C4142;
 
@@ -59,6 +60,12 @@ export function hasAdministrator(database: DatabaseSync) {
   return database.prepare("SELECT id FROM administrator LIMIT 1").get() !== undefined;
 }
 
+export function getAdministratorPasswordHash(database: DatabaseSync) {
+  const row = database.prepare("SELECT password_hash FROM administrator WHERE id = 1").get();
+
+  return typeof row?.password_hash === "string" ? row.password_hash : undefined;
+}
+
 export function createAdministrator(
   database: DatabaseSync,
   passwordHash: string,
@@ -78,8 +85,7 @@ export function createAdministrator(
       return false;
     }
 
-    database.prepare("INSERT INTO admin_session (token_digest, expires_at) VALUES (?, ?)")
-      .run(session.digest, session.expiresAt);
+    saveAdminSession(database, session);
 
     database.exec("COMMIT");
 

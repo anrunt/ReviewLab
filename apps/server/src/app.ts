@@ -3,17 +3,28 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { createMiddleware } from "hono/factory";
 import { secureHeaders } from "hono/secure-headers";
 import { z } from "zod";
-import { adminSessionSeconds, createAdminSession, hasAdminSession } from "./admin-session.js";
-import { createAdministrator, hasAdministrator } from "./database.js";
+import {
+  adminSessionSeconds,
+  createAdminSession,
+  hasAdminSession,
+  revokeAdminSession,
+  saveAdminSession,
+} from "./admin-session.js";
+import { createAdministrator, getAdministratorPasswordHash, hasAdministrator } from "./database.js";
+import { LoginAttempts } from "./login-attempts.js";
 import { hashPassword } from "./password.js";
 import { type Setup, setupSessionSeconds } from "./setup.js";
 
 export function createApp(database: DatabaseSync, publicUrl: URL, setup: Setup, webRoot?: string) {
   const app = new Hono();
+  const loginAttempts = new LoginAttempts();
   const secure = publicUrl.protocol === "https:";
   const cookieOptions = { httpOnly: true, secure, sameSite: "Lax", path: "/" } as const;
+
+  const adminCookieOptions = { ...cookieOptions, maxAge: adminSessionSeconds };
 
   app.use(secureHeaders({
     strictTransportSecurity: secure && "max-age=15552000",
@@ -95,7 +106,53 @@ export function createApp(database: DatabaseSync, publicUrl: URL, setup: Setup, 
 
     setup.endSession();
     deleteCookie(context, "setup_session", cookieOptions);
-    setCookie(context, "admin_session", session.token, { ...cookieOptions, maxAge: adminSessionSeconds });
+    setCookie(context, "admin_session", session.token, adminCookieOptions);
+
+    return context.body(null, 204);
+  });
+
+  app.post("/api/login", requirePanelJson(publicUrl), limitBody(64 * 1024), async (context) => {
+    const body = await context.req.json().catch(() => null);
+    const input = z.object({ password: z.string().min(1) }).safeParse(body);
+
+    if (!input.success) {
+      return context.json({ error: "A password is required." }, 400);
+    }
+
+    const passwordHash = getAdministratorPasswordHash(database);
+
+    if (!passwordHash) {
+      return context.json({ error: "Incorrect password." }, 401);
+    }
+
+    const result = await loginAttempts.verify(input.data.password, passwordHash);
+
+    if (result.status === "limited") {
+      context.header("Retry-After", String(result.retryAfter));
+
+      return context.json({ error: "Too many attempts." }, 429);
+    }
+
+    if (result.status === "incorrect") {
+      return context.json({ error: "Incorrect password." }, 401);
+    }
+
+    const session = createAdminSession();
+    saveAdminSession(database, session);
+    setCookie(context, "admin_session", session.token, adminCookieOptions);
+
+    return context.body(null, 204);
+  });
+
+  app.post("/api/logout", requirePanelJson(publicUrl), requireAdminSession(database), limitBody(1024), async (context) => {
+    const body = await context.req.json().catch(() => null);
+
+    if (!z.object({}).safeParse(body).success) {
+      return context.json({ error: "Expected a JSON object." }, 400);
+    }
+
+    revokeAdminSession(database, context.var.adminToken);
+    deleteCookie(context, "admin_session", cookieOptions);
 
     return context.body(null, 204);
   });
@@ -110,6 +167,19 @@ export function createApp(database: DatabaseSync, publicUrl: URL, setup: Setup, 
   app.onError((_, context) => context.json({ error: "Internal server error." }, 500));
 
   return app;
+}
+
+function requireAdminSession(database: DatabaseSync) {
+  return createMiddleware<{ Variables: { adminToken: string } }>(async (context, next) => {
+    const token = getCookie(context, "admin_session");
+
+    if (!token || !hasAdminSession(database, token)) {
+      return context.json({ error: "Sign in required." }, 401);
+    }
+
+    context.set("adminToken", token);
+    await next();
+  });
 }
 
 function requirePanelJson(publicUrl: URL): MiddlewareHandler {
