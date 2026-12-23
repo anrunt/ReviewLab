@@ -33,23 +33,22 @@ type OpenAIStatus = z.infer<typeof openAIStatusSchema>;
 export function OpenAISection() {
   const navigate = useNavigate();
   const [status, setStatus] = useState<OpenAIStatus | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
+  const [action, setAction] = useState<"start" | "cancel" | null>(null);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
 
-  const isPending = status?.login.status === "pending";
-
   useEffect(() => {
-    let active = true;
+    if (action) {
+      return;
+    }
+
     const controller = new AbortController();
+    let timer: number | undefined;
 
     async function load() {
       const result = await fetchOpenAIStatus(controller.signal);
 
-      if (!active) {
+      if (controller.signal.aborted) {
         return;
       }
 
@@ -61,130 +60,32 @@ export function OpenAISection() {
 
       if (result.kind === "error") {
         setError(result.error);
-        setLoading(false);
+        setStatus(null);
 
         return;
       }
 
       setStatus(result.status);
-      setError("");
-      setLoading(false);
+
+      if (result.status.login.status === "pending") {
+        timer = window.setTimeout(load, 1500);
+      }
     }
 
     void load();
 
     return () => {
-      active = false;
       controller.abort();
+      window.clearTimeout(timer);
     };
-  }, [navigate, reloadKey]);
+  }, [action, navigate, reloadKey]);
 
-  useEffect(() => {
-    if (!isPending) {
-      return;
-    }
-
-    let active = true;
-    let inFlight = false;
-    const controller = new AbortController();
-
-    const interval = setInterval(async () => {
-      if (inFlight || !active) {
-        return;
-      }
-
-      inFlight = true;
-
-      try {
-        const result = await fetchOpenAIStatus(controller.signal);
-
-        if (!active) {
-          return;
-        }
-
-        if (result.kind === "unauthorized") {
-          await navigate({ to: "/login", replace: true });
-
-          return;
-        }
-
-        if (result.kind === "ok") {
-          setStatus(result.status);
-          setError("");
-        }
-      } finally {
-        inFlight = false;
-      }
-    }, 1500);
-
-    return () => {
-      active = false;
-      controller.abort();
-      clearInterval(interval);
-    };
-  }, [isPending, navigate]);
-
-  async function handleStart() {
-    setSubmitting(true);
+  async function changeLogin(operation: "start" | "cancel") {
+    setAction(operation);
     setError("");
-    setNotice("");
 
     try {
-      const response = await fetch("/api/openai/login/start", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-        signal: AbortSignal.timeout(10000),
-      });
-
-      if (response.status === 401) {
-        await navigate({ to: "/login", replace: true });
-
-        return;
-      }
-
-      const payload = await response.json().catch(() => null);
-
-      if (!response.ok) {
-        const parsedError = errorResponseSchema.safeParse(payload);
-        setError(parsedError.success ? parsedError.data.error : "Couldn’t start OpenAI sign-in. Please try again.");
-
-        return;
-      }
-
-      const parsed = startResponseSchema.safeParse(payload);
-
-      if (!parsed.success || !isHttpsUrl(parsed.data.authorizationUrl)) {
-        setError("Received an unexpected sign-in response from the server.");
-
-        return;
-      }
-
-      const { authorizationUrl } = parsed.data;
-      setStatus(current => ({
-        connected: current?.connected ?? false,
-        login: { status: "pending", phase: "awaiting_browser", authorizationUrl },
-      }));
-
-      const opened = window.open(authorizationUrl, "_blank", "noopener,noreferrer");
-
-      if (!opened) {
-        setNotice("Your browser blocked the sign-in window. Use the link below to continue in ChatGPT.");
-      }
-    } catch {
-      setError("Couldn’t reach the server to start OpenAI sign-in. Check your connection and try again.");
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  async function handleCancel() {
-    setCancelling(true);
-    setError("");
-    setNotice("");
-
-    try {
-      const response = await fetch("/api/openai/login/cancel", {
+      const response = await fetch(`/api/openai/login/${operation}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: "{}",
@@ -198,37 +99,28 @@ export function OpenAISection() {
       }
 
       if (!response.ok) {
-        const payload = await response.json().catch(() => null);
-        const parsedError = errorResponseSchema.safeParse(payload);
-        setError(parsedError.success ? parsedError.data.error : "Couldn’t cancel OpenAI sign-in. Please try again.");
+        const payload = errorResponseSchema.safeParse(await response.json());
+        setError(payload.success ? payload.data.error : "Couldn’t update OpenAI sign-in. Please try again.");
 
         return;
       }
 
-      const refreshed = await fetchOpenAIStatus();
+      if (operation === "start") {
+        const { authorizationUrl } = startResponseSchema.parse(await response.json());
 
-      if (refreshed.kind === "unauthorized") {
-        await navigate({ to: "/login", replace: true });
-
-        return;
-      }
-
-      if (refreshed.kind === "ok") {
-        setStatus(refreshed.status);
-      } else {
-        setStatus(current => ({
-          connected: current?.connected ?? false,
-          login: { status: "cancelled", message: "OpenAI sign-in was cancelled." },
-        }));
+        if (isOpenAIUrl(authorizationUrl)) {
+          window.open(authorizationUrl, "_blank", "noopener,noreferrer");
+        }
       }
     } catch {
-      setError("Couldn’t reach the server to cancel OpenAI sign-in. Try again.");
+      setError("Couldn’t confirm the sign-in request. Check the connection status and try again.");
     } finally {
-      setCancelling(false);
+      setAction(null);
+      setReloadKey(value => value + 1);
     }
   }
 
-  if (loading) {
+  if (!status && !error) {
     return (
       <section className="mt-6 border-t border-slate-200 pt-6">
         <h2 className="text-lg font-semibold tracking-tight">OpenAI</h2>
@@ -247,7 +139,6 @@ export function OpenAISection() {
         <button
           type="button"
           onClick={() => {
-            setLoading(true);
             setError("");
             setReloadKey(value => value + 1);
           }}
@@ -261,7 +152,7 @@ export function OpenAISection() {
 
   const login = status.login;
 
-  const authUrl = login.status === "pending" && login.authorizationUrl && isHttpsUrl(login.authorizationUrl)
+  const authUrl = login.status === "pending" && login.authorizationUrl && isOpenAIUrl(login.authorizationUrl)
     ? login.authorizationUrl
     : undefined;
 
@@ -295,7 +186,6 @@ export function OpenAISection() {
               ? "Completing OpenAI sign-in…"
               : "Waiting for ChatGPT sign-in in your browser…"}
           </p>
-          {notice && <p className="mt-2 text-sm text-indigo-900">{notice}</p>}
           <div className="mt-3 flex flex-wrap items-center gap-3">
             {authUrl && (
               <a
@@ -309,11 +199,11 @@ export function OpenAISection() {
             )}
             <button
               type="button"
-              disabled={cancelling}
-              onClick={handleCancel}
+              disabled={action !== null}
+              onClick={() => changeLogin("cancel")}
               className="cursor-pointer rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-indigo-600 disabled:cursor-wait disabled:opacity-70"
             >
-              {cancelling ? "Cancelling…" : "Cancel"}
+              {action === "cancel" ? "Cancelling…" : "Cancel"}
             </button>
           </div>
         </div>
@@ -332,13 +222,13 @@ export function OpenAISection() {
       {login.status !== "pending" && (
         <button
           type="button"
-          disabled={submitting}
-          onClick={handleStart}
+          disabled={action !== null}
+          onClick={() => changeLogin("start")}
           className={status.connected
             ? "mt-4 cursor-pointer rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-indigo-600 disabled:cursor-wait disabled:opacity-70"
             : "mt-4 cursor-pointer rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-indigo-600 disabled:cursor-wait disabled:opacity-70"}
         >
-          {submitting
+          {action === "start"
             ? "Starting sign-in…"
             : status.connected
               ? "Reconnect OpenAI"
@@ -388,9 +278,9 @@ async function fetchOpenAIStatus(signal?: AbortSignal): Promise<
   }
 }
 
-function isHttpsUrl(value: string): boolean {
+function isOpenAIUrl(value: string): boolean {
   try {
-    return new URL(value).protocol === "https:";
+    return new URL(value).origin === "https://auth.openai.com";
   } catch {
     return false;
   }

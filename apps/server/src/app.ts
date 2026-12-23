@@ -15,6 +15,7 @@ import {
 } from "./admin-session.js";
 import { createAdministrator, getAdministratorPasswordHash, hasAdministrator } from "./database.js";
 import { LoginAttempts } from "./login-attempts.js";
+import { registerOpenAI } from "./openai.js";
 import { hashPassword } from "./password.js";
 import { type Setup, setupSessionSeconds } from "./setup.js";
 
@@ -144,6 +145,8 @@ export function createApp(database: DatabaseSync, publicUrl: URL, setup: Setup, 
     return context.body(null, 204);
   });
 
+  const cancelOpenAI = registerOpenAI(app, database, requireAdminSession(database), requirePanelJson(publicUrl));
+
   app.post("/api/logout", requirePanelJson(publicUrl), requireAdminSession(database), limitBody(1024), async (context) => {
     const body = await context.req.json().catch(() => null);
 
@@ -152,6 +155,7 @@ export function createApp(database: DatabaseSync, publicUrl: URL, setup: Setup, 
     }
 
     revokeAdminSession(database, context.var.adminToken);
+    await cancelOpenAI(context.var.adminToken);
     deleteCookie(context, "admin_session", cookieOptions);
 
     return context.body(null, 204);

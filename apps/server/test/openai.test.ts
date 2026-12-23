@@ -6,13 +6,12 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { getConversationModelRuntime, getDataDir } from "@review-lab/reviewer/auth";
-import { Hono, type MiddlewareHandler } from "hono";
-import { getCookie } from "hono/cookie";
-import { createMiddleware } from "hono/factory";
+import type { Hono } from "hono";
 import { z } from "zod";
-import { createAdminSession, hasAdminSession, revokeAdminSession, saveAdminSession } from "../src/admin-session.js";
+import { createAdminSession, revokeAdminSession, saveAdminSession } from "../src/admin-session.js";
 import { openDatabase } from "../src/database.js";
-import { registerOpenAI } from "../src/openai.js";
+import { createApp } from "../src/app.js";
+import { Setup } from "../src/setup.js";
 
 const ORIGIN = "http://localhost:5173";
 
@@ -402,7 +401,8 @@ test("openai:session-binding-and-logout", async (t) => {
   });
 
   await harness.startLogin(sessionTwo.cookie);
-  revokeAdminSession(harness.database, sessionTwo.token);
+  assert.equal((await harness.post("/api/logout", {}, sessionTwo.cookie)).status, 204);
+  assert.equal(await canBindPort(callbackHost, 1455), true);
 
   const sessionThree = harness.issueAdminSession();
   assert.deepEqual(await harness.getStatus(sessionThree.cookie), {
@@ -428,11 +428,42 @@ test("openai:session-binding-and-logout", async (t) => {
   assert.equal(tokenRequests, 1);
 });
 
+test("openai:logout-during-exchange", async t => {
+  const harness = createOpenAIHarness(t);
+  const admin = harness.issueAdminCookie();
+  const nextAdmin = harness.issueAdminCookie();
+  let completeExchange: (() => void) | undefined;
+
+  mockOpenAITokenEndpoint(t, () => new Promise<Response>(resolve => {
+    completeExchange = () => resolve(Response.json({
+      access_token: "late-access-token",
+      refresh_token: "late-refresh-token",
+      id_token: "late-id-token",
+      expires_in: 3600,
+      scope: DIRECT_SCOPE,
+    }));
+  }));
+
+  const { authorizationUrl } = await harness.startLogin(admin);
+  const state = new URL(authorizationUrl).searchParams.get("state");
+  assert.ok(state);
+
+  const callback = await fetch(`${CALLBACK_URL}?code=late&state=${encodeURIComponent(state)}&client_id=client`);
+  assert.equal(callback.status, 200);
+  assert.ok(completeExchange);
+  assert.equal((await harness.post("/api/logout", {}, admin)).status, 204);
+  completeExchange();
+
+  await waitForPortFree(1455);
+  assert.deepEqual(await harness.getStatus(nextAdmin), { connected: false, login: { status: "idle" } });
+});
+
 function createOpenAIHarness(t: TestContext) {
   const resources = new DisposableStack();
   const directory = resources.use(mkdtempDisposableSync(join(tmpdir(), "review-lab-openai-"))).path;
   const previousHome = process.env.HOME;
 
+  delete process.env.DATA_DIR;
   process.env.HOME = directory;
   assert.equal(homedir(), directory);
 
@@ -441,14 +472,7 @@ function createOpenAIHarness(t: TestContext) {
   let activeCookies: string[] = [];
 
   function buildApp(targetDatabase: typeof database) {
-    const app = new Hono();
-    const requireAdmin = createRequireAdmin(targetDatabase);
-    const requireJson = createRequireJson(publicUrl);
-
-    registerOpenAI(app, targetDatabase, publicUrl, requireAdmin, requireJson);
-    app.all("/api/*", context => context.json({ error: "Unknown API operation." }, 404));
-
-    return app;
+    return createApp(targetDatabase, publicUrl, new Setup(directory));
   }
 
   let app = buildApp(database);
@@ -536,37 +560,6 @@ function createOpenAIHarness(t: TestContext) {
   };
 }
 
-function createRequireAdmin(database: ReturnType<typeof openDatabase>) {
-  return createMiddleware<{ Variables: { adminToken: string } }>(async (context, next) => {
-    const token = getCookie(context, "admin_session");
-
-    if (!token || !hasAdminSession(database, token)) {
-      return context.json({ error: "Sign in required." }, 401);
-    }
-
-    context.set("adminToken", token);
-    await next();
-  });
-}
-
-function createRequireJson(publicUrl: URL): MiddlewareHandler {
-  return async (context, next) => {
-    context.header("Cache-Control", "no-store");
-
-    if (context.req.header("Origin") !== publicUrl.origin) {
-      return context.json({ error: "Invalid request origin." }, 403);
-    }
-
-    const type = context.req.header("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
-
-    if (type !== "application/json") {
-      return context.json({ error: "Expected application/json." }, 415);
-    }
-
-    await next();
-  };
-}
-
 function mockOpenAITokenEndpoint(t: TestContext, handler: (body: URLSearchParams) => Response | Promise<Response>) {
   const realFetch = globalThis.fetch;
 
@@ -606,11 +599,7 @@ async function waitForStatus<T>(read: () => Promise<T>, predicate: (value: T) =>
 }
 
 async function selectCallbackHost(): Promise<string> {
-  const configured = process.env.PI_OAUTH_CALLBACK_HOST?.trim();
-
-  if (configured) {
-    return configured;
-  }
+  delete process.env.PI_OAUTH_CALLBACK_HOST;
 
   for (let octet = 1; octet <= 20; octet++) {
     const host = `127.0.0.${octet}`;
