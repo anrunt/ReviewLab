@@ -10,7 +10,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json ./
 COPY apps/cli/package.json apps/cli/package.json
 COPY apps/server/package.json apps/server/package.json
 COPY apps/web/package.json apps/web/package.json
-COPY packages/reviewer/package.json packages/reviewer/package.json
+COPY packages/reviewer/package.json packages/reviewer/*.patch packages/reviewer/
 
 RUN pnpm install --frozen-lockfile --filter @review-lab/web...
 
@@ -30,7 +30,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/cli/package.json apps/cli/package.json
 COPY apps/server/package.json apps/server/package.json
 COPY apps/web/package.json apps/web/package.json
-COPY packages/reviewer/package.json packages/reviewer/package.json
+COPY packages/reviewer/package.json packages/reviewer/*.patch packages/reviewer/
 
 RUN pnpm install --frozen-lockfile --filter @review-lab/server... --filter . \
   && rm -rf "$(pnpm store path)"
