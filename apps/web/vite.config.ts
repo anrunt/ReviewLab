@@ -14,6 +14,8 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [tanstackRouter(), react(), tailwindcss()],
     server: {
+      port: 5173,
+      strictPort: true,
       proxy: { "/api": target },
     },
   };

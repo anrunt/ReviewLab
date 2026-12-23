@@ -1,5 +1,5 @@
-import { createFileRoute, useRouter, useRouterState } from "@tanstack/react-router";
-import { z } from "zod";
+import { createFileRoute, Link, useRouter, useRouterState } from "@tanstack/react-router";
+import { loadStatus } from "../auth-status";
 
 export const Route = createFileRoute("/")({
   loader: loadStatus,
@@ -7,29 +7,11 @@ export const Route = createFileRoute("/")({
   component: StatusPage,
 });
 
-async function loadStatus() {
-  try {
-    const response = await fetch("/api/auth/status", { signal: AbortSignal.timeout(10000) });
-
-    if (!response.ok) {
-      return null;
-    }
-
-    return z.object({
-      configured: z.boolean(),
-      authenticated: z.boolean(),
-      setupInProgress: z.boolean(),
-    }).parse(await response.json());
-  } catch {
-    return null;
-  }
-}
-
 function StatusPage() {
   const status = Route.useLoaderData();
   const router = useRouter();
   const checking = useRouterState({ select: state => state.isLoading });
-  const message = setupMessage(status?.configured);
+  const message = setupMessage(status?.configured, status?.setupInProgress);
 
   return (
     <>
@@ -46,9 +28,17 @@ function StatusPage() {
       )}
       <h1 className="mt-4 text-2xl font-semibold tracking-tight">{message.title}</h1>
       <p className="mt-2 text-base leading-6 text-slate-600">{message.description}</p>
+      {status && !status.configured && (
+        <Link
+          to="/setup"
+          className="mt-7 mr-4 inline-flex rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-indigo-600"
+        >
+          {status.setupInProgress ? "View verification" : "Enter setup code"}
+        </Link>
+      )}
       <button
         type="button"
-        className="mt-7 inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-indigo-600 disabled:cursor-wait disabled:opacity-70"
+        className="mt-7 inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg py-2.5 text-sm font-semibold text-indigo-700 hover:text-indigo-900 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-indigo-600 disabled:cursor-wait disabled:opacity-70"
         disabled={checking}
         onClick={() => router.invalidate()}
       >
@@ -61,11 +51,18 @@ function StatusPage() {
   );
 }
 
-function setupMessage(configured: boolean | undefined) {
+function setupMessage(configured: boolean | undefined, setupInProgress: boolean | undefined) {
   if (configured === undefined) {
     return {
       title: "Couldn’t check setup status",
       description: "Check that the Review Lab server is running and try again.",
+    };
+  }
+
+  if (setupInProgress) {
+    return {
+      title: "Server access verified",
+      description: "This browser has a temporary setup session. No administrator account has been created yet.",
     };
   }
 

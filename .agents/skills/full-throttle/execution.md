@@ -36,6 +36,33 @@ persists without progress, record the blocker and continue independent work.
 
 Integrate reviewed changes on the planned base. Without commit permission,
 apply the reviewed file changes locally and leave them uncommitted.
+
+### Simplification review
+
+After integrating each group of code changes, including the lead's own,
+start one fresh T3 `delegate_task` with `role: review` and `isolation: shared`.
+Use the lead conversation's model to select the reviewer only.
+
+- Astra (`gpt-6.3-astra`) → Antigravity `gemini-4-neon`
+- Neon (`gemini-4-neon`) → Codex `gpt-6.3-astra`
+
+Give the reviewer a read-only assignment.
+Provide the requirements and the group's complete diff against its base,
+including staged, unstaged and new files. Exclude unrelated edits. Pause
+edits to the reviewed code until the reviewer finishes.
+
+Ask what can be removed or simplified while preserving behavior, safety
+and readability. Look for duplication, dead code, speculative abstractions,
+workarounds, unnecessary state, complex control flow, redundant tests and
+custom logic already covered by existing libraries. Request a location,
+rationale and simpler alternative per finding. Accept an empty result.
+
+Verify each suggestion against the code. Apply only justified, in-scope
+simplifications. Discard unsupported findings. Leave uncertain changes
+untouched and defer them to the final report. Run one review round.
+
+### Verify the final changes
+
 Run `pnpm check` on the combined result. It includes `pnpm test`, so skip
 a second full run. Isolate failures and recheck any corrected integration.
 
@@ -54,3 +81,6 @@ Escalate only unresolved decisions, scope changes or missing permissions.
 
 Report completed tickets, verified behavior and evidence, commits and PRs,
 failures, blockers, decisions and newly available work.
+Summarize applied simplifications. For each unresolved suggestion, name
+the reviewer model, explain the trade-off, recommend an option and ask
+the user for a decision.

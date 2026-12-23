@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "cd ../.. && tsx --env-file-if-exists=.env apps/server/src/index.ts"
+    "dev": "cd ../.. && tsx --env-file-if-exists=.env apps/server/src/index.ts --vite"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.13",

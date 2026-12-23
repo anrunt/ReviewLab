@@ -9,6 +9,7 @@
     "dev:web": "pnpm --filter @review-lab/web dev",
     "dev:app": "pnpm --parallel --filter @review-lab/server --filter @review-lab/web run dev",
     "build:web": "pnpm --filter @review-lab/web build",
+    "start": "tsx --env-file-if-exists=.env apps/server/src/index.ts",
     "lint": "oxlint . --max-warnings 0",
     "lint:fix": "oxlint . --fix --max-warnings 0",
     "typecheck": "tsc --noEmit && pnpm --filter @review-lab/web typecheck",

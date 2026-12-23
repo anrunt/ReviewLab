@@ -11,6 +11,7 @@ dist/
 **/auth.json
 **/auth.json.*
 **/installation-id
+**/setup-code
 *.sqlite
 *.sqlite-*
 **/conversations.lock/

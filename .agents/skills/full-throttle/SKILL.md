@@ -28,6 +28,7 @@ group, identify shared files and API contracts. Give overlapping edits one
 owner. Sequence work when one change needs another's interface.
 
 Plan isolated T3 worktrees for parallel workers.
+Include an independent simplification review in every implementation plan.
 The lead owns integration, verification and tracker updates.
 
 Default to one PR per ticket. Justify combining tickets when reviewing or
