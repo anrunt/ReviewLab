@@ -20,7 +20,7 @@ export function createTestApp(t: TestContext) {
 
   const setup = new Setup(directory);
   const url = new URL(origin);
-  setup.start(false, url, false);
+  setup.start(false, url);
 
   const app = createApp(database, url, setup);
 

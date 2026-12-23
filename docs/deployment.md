@@ -49,11 +49,16 @@ Keep the `review-lab-data` volume when recreating or upgrading containers. Do no
 
 ## Build and start
 
-Keep `PUBLIC_URL` set for every Compose command. Export it in your shell as below, or put it in a local `.env` file alongside `compose.yaml`:
+Create a `.env` file alongside `compose.yaml` with your public HTTPS origin (or export `PUBLIC_URL` in your shell):
+
+```env
+PUBLIC_URL=https://review.example.com
+```
+
+Build, start the container in the background, and print the initial setup link:
 
 ```sh
-export PUBLIC_URL=https://review.example.com
-docker compose up -d --build --wait
+docker compose up -d --build --wait && docker compose logs server
 ```
 
 Check that the container is running and healthy:
@@ -64,21 +69,14 @@ docker compose ps
 
 ## Initial setup
 
-On a fresh volume, Review Lab generates a 15-minute one-time setup code in `/data/setup-code` (`0600`) and does not print it to non-TTY container logs.
-
-Read the setup code from the Docker host:
-
-```sh
-docker compose exec server cat /data/setup-code
-```
+On a fresh volume, Review Lab generates a 15-minute one-time setup code, prints the setup link and code to the server logs, and stores the same details in `/data/setup-code` (`0600`).
 
 Open the printed `https://review.example.com/setup#code=...` URL in your browser (or open `/setup` and enter the code), then set the administrator password (at least 15 characters).
 
-If the setup code expires before setup finishes, restart the container to generate a new code:
+If the setup code expires before setup finishes, restart the container to generate a new code and view the new link:
 
 ```sh
-docker compose restart server
-docker compose exec server cat /data/setup-code
+docker compose restart server && docker compose logs server
 ```
 
 Once setup completes, `/data/setup-code` is deleted and initial setup is permanently closed for that volume.
