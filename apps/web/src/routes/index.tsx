@@ -11,7 +11,10 @@ function StatusPage() {
   const status = Route.useLoaderData();
   const router = useRouter();
   const checking = useRouterState({ select: state => state.isLoading });
-  const message = setupMessage(status?.configured, status?.setupInProgress);
+
+  const message = status?.authenticated
+    ? { title: "Administrator panel", description: "You’re signed in as the administrator of this Review Lab instance." }
+    : setupMessage(status?.configured, status?.setupInProgress);
 
   return (
     <>
@@ -30,10 +33,10 @@ function StatusPage() {
       <p className="mt-2 text-base leading-6 text-slate-600">{message.description}</p>
       {status && !status.configured && (
         <Link
-          to="/setup"
+          to={status.setupInProgress ? "/setup/password" : "/setup"}
           className="mt-7 mr-4 inline-flex rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-indigo-600"
         >
-          {status.setupInProgress ? "View verification" : "Enter setup code"}
+          {status.setupInProgress ? "Set password" : "Enter setup code"}
         </Link>
       )}
       <button

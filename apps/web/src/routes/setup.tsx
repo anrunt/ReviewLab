@@ -1,69 +1,65 @@
-import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
+import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { useActionState } from "react";
 import { loadStatus } from "../auth-status";
 
+let linkCode: string | null = null;
+
 export const Route = createFileRoute("/setup")({
-  loader: loadStatus,
+  beforeLoad: ({ location, preload }) => {
+    if (!preload && location.hash) {
+      linkCode = new URLSearchParams(location.hash).get("code");
+      throw redirect({ to: "/setup", replace: true });
+    }
+  },
+  loader: async () => {
+    const code = linkCode;
+    linkCode = null;
+
+    const error = code ? await verifySetupCode(code) : "";
+    const status = await loadStatus();
+
+    if (status?.configured) {
+      throw redirect({ to: "/", replace: true });
+    }
+
+    if (status?.setupInProgress) {
+      throw redirect({ to: "/setup/password", replace: true });
+    }
+
+    return { status, error };
+  },
   pendingComponent: () => <p>Checking server status…</p>,
   component: SetupPage,
 });
 
 function SetupPage() {
-  const status = Route.useLoaderData();
+  const { status, error } = Route.useLoaderData();
+  const updatedAt = Route.useMatch({ select: match => match.updatedAt });
 
-  if (!status || status.configured) {
+  if (!status) {
     return (
       <>
-        <h1 className="text-2xl font-semibold tracking-tight">
-          {status ? "Setup complete" : "Couldn’t check setup status"}
-        </h1>
+        <h1 className="text-2xl font-semibold tracking-tight">Couldn’t check setup status</h1>
         <Link className="mt-5 inline-block font-medium text-indigo-700" to="/">Check server status</Link>
       </>
     );
   }
 
-  if (status.setupInProgress) {
-    return <Verified />;
-  }
-
-  return <CodeForm />;
+  return <CodeForm key={updatedAt} initialError={error} />;
 }
 
-function CodeForm() {
-  const router = useRouter();
+function CodeForm({ initialError }: { initialError: string }) {
+  const navigate = Route.useNavigate();
 
   const [error, submit, pending] = useActionState(async (_: string, form: FormData) => {
-    try {
-      const response = await fetch("/api/setup/verify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: form.get("code") }),
-        signal: AbortSignal.timeout(10000),
-      });
+    const message = await verifySetupCode(String(form.get("code")));
 
-      if (response.status === 204) {
-        await router.invalidate();
-
-        return "";
-      }
-
-      if (response.status === 429) {
-        return "Too many attempts. Wait a minute before trying again.";
-      }
-
-      if (response.status === 410) {
-        return "This code has expired or was already used. Restart Review Lab to get a new code.";
-      }
-
-      if (response.status === 400) {
-        return "Incorrect code. Check the code on your server and try again.";
-      }
-    } catch {
-      return "Couldn’t reach the server. Check your connection and try again.";
+    if (!message) {
+      await navigate({ to: "/setup/password", replace: true });
     }
 
-    return "Couldn’t verify access. Check the server status and the panel address.";
-  }, "");
+    return message;
+  }, initialError);
 
   return (
     <>
@@ -102,14 +98,28 @@ function CodeForm() {
   );
 }
 
-function Verified() {
-  return (
-    <>
-      <h1 className="text-2xl font-semibold tracking-tight">Server access verified</h1>
-      <p className="mt-2 leading-6 text-slate-600">
-        Your setup session lasts 10 minutes in this browser. If it expires, restart Review Lab for a new code.
-      </p>
-      <Link to="/" className="mt-6 inline-block font-semibold text-indigo-700">View server status</Link>
-    </>
-  );
+async function verifySetupCode(code: string) {
+  try {
+    const response = await fetch("/api/setup/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+      signal: AbortSignal.timeout(10000),
+    });
+
+    switch (response.status) {
+      case 204:
+        return "";
+      case 429:
+        return "Too many attempts. Wait a minute before trying again.";
+      case 410:
+        return "This code has expired or was already used. Restart Review Lab to get a new code.";
+      case 400:
+        return "Incorrect code. Check the code on your server and try again.";
+      default:
+        return "Couldn’t verify access. Check the server status and the panel address.";
+    }
+  } catch {
+    return "Couldn’t reach the server. Check your connection and try again.";
+  }
 }

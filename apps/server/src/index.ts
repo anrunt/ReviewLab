@@ -28,7 +28,8 @@ function startServer() {
 
   const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, () => {
     try {
-      setup.start(hasAdministrator(database), PUBLIC_URL);
+      const showSetupDetails = useVite || process.stdout.isTTY;
+      setup.start(hasAdministrator(database), PUBLIC_URL, showSetupDetails);
       console.log(`Review Lab: ${PUBLIC_URL.origin}`);
     } catch {
       console.error("Could not initialize setup. Check the database and DATA_DIR permissions.");

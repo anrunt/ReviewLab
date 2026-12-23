@@ -23,7 +23,7 @@ export class Setup {
     this.path = join(dataDir, "setup-code");
   }
 
-  start(configured: boolean, publicUrl: URL) {
+  start(configured: boolean, publicUrl: URL, showSetupDetails: boolean) {
     rmSync(this.path, { force: true });
 
     if (configured) {
@@ -32,15 +32,17 @@ export class Setup {
 
     const code = generateCode();
     const expiresAt = Date.now() + codeLifetimeMs;
-    const details = `Setup code: ${code}\nExpires at: ${new Date(expiresAt).toISOString()}`;
+    const link = new URL("/setup", publicUrl);
+    link.hash = `code=${code}`;
+    const details = `Open ${link.href}\nSetup code: ${code}\nExpires at: ${new Date(expiresAt).toISOString()}`;
 
     writeFileSync(this.path, details + "\n", { mode: 0o600, flag: "wx" });
 
     const timer = setTimeout(() => this.removeCode(), codeLifetimeMs).unref();
     this.code = { digest: codeDigest(code), expiresAt, timer };
 
-    if (process.stdout.isTTY) {
-      console.log(`Open ${publicUrl.origin}/setup\n${details}`);
+    if (showSetupDetails) {
+      console.log(details);
     }
 
     console.log(`Read the setup code from ${this.path}`);
@@ -80,6 +82,10 @@ export class Setup {
     }
 
     return timingSafeEqual(this.session.digest, hash("sha256", token, "buffer"));
+  }
+
+  endSession() {
+    this.session = undefined;
   }
 
   private removeCode() {

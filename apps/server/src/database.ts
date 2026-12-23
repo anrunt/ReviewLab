@@ -31,8 +31,12 @@ export function openDatabase(dataDir: string) {
           id INTEGER PRIMARY KEY CHECK (id = 1),
           password_hash TEXT NOT NULL
         ) STRICT;
+        CREATE TABLE admin_session (
+          token_digest TEXT PRIMARY KEY,
+          expires_at INTEGER NOT NULL
+        ) STRICT;
         PRAGMA application_id = ${applicationId};
-        PRAGMA user_version = 1;
+        PRAGMA user_version = 2;
         COMMIT;
       `);
     } else {
@@ -53,6 +57,40 @@ export function openDatabase(dataDir: string) {
 
 export function hasAdministrator(database: DatabaseSync) {
   return database.prepare("SELECT id FROM administrator LIMIT 1").get() !== undefined;
+}
+
+export function createAdministrator(
+  database: DatabaseSync,
+  passwordHash: string,
+  session: { digest: string; expiresAt: number },
+): boolean {
+  database.exec("BEGIN");
+
+  try {
+    const result = database.prepare(`
+      INSERT INTO administrator (id, password_hash) VALUES (1, ?)
+      ON CONFLICT(id) DO NOTHING
+    `).run(passwordHash);
+
+    if (result.changes === 0) {
+      database.exec("ROLLBACK");
+
+      return false;
+    }
+
+    database.prepare("INSERT INTO admin_session (token_digest, expires_at) VALUES (?, ?)")
+      .run(session.digest, session.expiresAt);
+
+    database.exec("COMMIT");
+
+    return true;
+  } catch (error) {
+    if (database.isTransaction) {
+      database.exec("ROLLBACK");
+    }
+
+    throw error;
+  }
 }
 
 function prepareDatabaseFile(path: string) {
@@ -96,7 +134,7 @@ function validateDatabase(database: DatabaseSync) {
   const application = database.prepare("PRAGMA application_id").get();
   const version = database.prepare("PRAGMA user_version").get();
 
-  if (application?.application_id !== applicationId || version?.user_version !== 1) {
+  if (application?.application_id !== applicationId || version?.user_version !== 2) {
     throw new Error("Unrecognized database or unsupported schema version.");
   }
 
@@ -105,4 +143,5 @@ function validateDatabase(database: DatabaseSync) {
   }
 
   database.prepare("SELECT id, password_hash FROM administrator LIMIT 1").get();
+  database.prepare("SELECT token_digest, expires_at FROM admin_session LIMIT 1").get();
 }
