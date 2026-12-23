@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempDisposableSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -7,12 +7,7 @@ import { getAuthStatus, getDataDir, getInstallationId } from "../src/auth.js";
 import { generateReviewId, getReviewPaths } from "../src/review-paths.js";
 
 test("data-dir:default", (t) => {
-  const home = mkdtempDisposableSync(join(tmpdir(), "review-data-dir-home-"));
-  t.after(() => home[Symbol.dispose]());
-  restoreEnv(t, ["HOME", "DATA_DIR"]);
-
-  process.env.HOME = home.path;
-  delete process.env.DATA_DIR;
+  t.mock.property(process, "env", {});
 
   const expected = join(homedir(), ".local", "share", "reviewLab");
   const reviewId = generateReviewId();
@@ -28,15 +23,10 @@ test("data-dir:default", (t) => {
 });
 
 test("data-dir:override", async (t) => {
-  const sandbox = mkdtempDisposableSync(join(tmpdir(), "review-data-dir-override-"));
-  t.after(() => sandbox[Symbol.dispose]());
-  restoreEnv(t, ["HOME", "DATA_DIR"]);
+  using sandbox = mkdtempDisposableSync(join(tmpdir(), "review-data-dir-override-"));
+  isolateHome(t, sandbox.path);
 
-  const fakeHome = join(sandbox.path, "home");
   const customDir = join(sandbox.path, "data");
-  mkdirSync(fakeHome, { mode: 0o700 });
-
-  process.env.HOME = fakeHome;
   process.env.DATA_DIR = `  ${customDir}  `;
 
   assert.equal(getDataDir(), resolve(customDir));
@@ -52,7 +42,7 @@ test("data-dir:override", async (t) => {
   assert.equal(readFileSync(installationIdPath, "utf8").trim(), installationId);
   assert.equal(statSync(resolve(customDir)).mode & 0o077, 0);
   assert.equal(statSync(installationIdPath).mode & 0o077, 0);
-  assert.equal(existsSync(join(fakeHome, ".local", "share", "reviewLab")), false);
+  assert.equal(existsSync(join(sandbox.path, ".local", "share", "reviewLab")), false);
 
   writeFileSync(
     join(resolve(customDir), "auth.json"),
@@ -69,11 +59,8 @@ test("data-dir:override", async (t) => {
 });
 
 test("data-dir:invalid", async (t) => {
-  const fakeHome = mkdtempDisposableSync(join(tmpdir(), "review-data-dir-invalid-"));
-  t.after(() => fakeHome[Symbol.dispose]());
-  restoreEnv(t, ["HOME", "DATA_DIR"]);
-
-  process.env.HOME = fakeHome.path;
+  using fakeHome = mkdtempDisposableSync(join(tmpdir(), "review-data-dir-invalid-"));
+  isolateHome(t, fakeHome.path);
 
   for (const invalid of ["", "   ", "\t\n"]) {
     process.env.DATA_DIR = invalid;
@@ -84,16 +71,16 @@ test("data-dir:invalid", async (t) => {
   assert.equal(existsSync(join(fakeHome.path, ".local", "share", "reviewLab")), false);
 });
 
-function restoreEnv(t: TestContext, keys: readonly string[]) {
-  const saved = new Map(keys.map((key) => [key, process.env[key]]));
-
+function isolateHome(t: TestContext, directory: string) {
+  const home = process.env.HOME;
+  process.env.HOME = directory;
   t.after(() => {
-    for (const [key, value] of saved) {
-      if (value === undefined) {
-        delete process.env[key];
-      } else {
-        process.env[key] = value;
-      }
+    delete process.env.DATA_DIR;
+
+    if (home === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = home;
     }
   });
 }

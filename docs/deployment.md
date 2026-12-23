@@ -49,10 +49,11 @@ Keep the `review-lab-data` volume when recreating or upgrading containers. Do no
 
 ## Build and start
 
-Pass `PUBLIC_URL` in the environment (or in a local `.env` file alongside `compose.yaml`):
+Keep `PUBLIC_URL` set for every Compose command. Export it in your shell as below, or put it in a local `.env` file alongside `compose.yaml`:
 
 ```sh
-PUBLIC_URL=https://review.example.com docker compose up -d --build
+export PUBLIC_URL=https://review.example.com
+docker compose up -d --build --wait
 ```
 
 Check that the container is running and healthy:
@@ -89,14 +90,14 @@ After completing initial setup:
 1. Recreate the container while keeping the named volume:
 
    ```sh
-   PUBLIC_URL=https://review.example.com docker compose up -d --force-recreate
+   docker compose up -d --force-recreate --wait
    ```
 
    Alternatively, stop and remove the container without `-v`, then start it again:
 
    ```sh
    docker compose down
-   PUBLIC_URL=https://review.example.com docker compose up -d
+   docker compose up -d --wait
    ```
 
 2. Confirm `/data/setup-code` is not recreated and your database remains in `/data`:
@@ -116,7 +117,7 @@ After completing initial setup:
 docker compose logs -f server
 
 # Rebuild the image and recreate the container without losing /data
-PUBLIC_URL=https://review.example.com docker compose up -d --build
+docker compose up -d --build --wait
 
 # Stop and remove the container while preserving the volume
 docker compose down

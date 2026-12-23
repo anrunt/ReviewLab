@@ -5,8 +5,8 @@
 .scratch
 .DS_Store
 
-.env
-.env.*
+**/.env
+**/.env.*
 
 **/node_modules
 **/dist
@@ -31,5 +31,5 @@ compose.yaml
 **/*.sqlite
 **/*.sqlite-*
 **/conversations.lock
-*.pem
-*.key
+**/*.pem
+**/*.key
