@@ -1,0 +1,652 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdirSync, mkdtempDisposableSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { getConversationModelRuntime, getDataDir } from "@review-lab/reviewer/auth";
+import { Hono, type MiddlewareHandler } from "hono";
+import { getCookie } from "hono/cookie";
+import { createMiddleware } from "hono/factory";
+import { z } from "zod";
+import { createAdminSession, hasAdminSession, revokeAdminSession, saveAdminSession } from "../src/admin-session.js";
+import { openDatabase } from "../src/database.js";
+import { registerOpenAI } from "../src/openai.js";
+
+const ORIGIN = "http://localhost:5173";
+
+const TOKEN_ENDPOINT = "https://auth.openai.com/api/accounts/oauth/token";
+
+const REDIRECT_URI = "http://127.0.0.1:1455/auth/callback";
+
+const DIRECT_SCOPE = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
+
+const callbackHost = await selectCallbackHost();
+
+const CALLBACK_URL = `http://${callbackHost}:1455/auth/callback`;
+
+const statusSchema = z.object({
+  connected: z.boolean(),
+  login: z.discriminatedUnion("status", [
+    z.object({ status: z.literal("idle") }),
+    z.object({
+      status: z.literal("pending"),
+      phase: z.enum(["awaiting_browser", "exchanging"]),
+      authorizationUrl: z.string().optional(),
+    }),
+    z.object({ status: z.literal("completed") }),
+    z.object({ status: z.literal("cancelled"), message: z.string() }),
+    z.object({ status: z.literal("failed"), error: z.string() }),
+  ]),
+});
+
+const startSchema = z.object({
+  status: z.literal("pending"),
+  authorizationUrl: z.string(),
+});
+
+test("openai:access-control", async (t) => {
+  const harness = createOpenAIHarness(t);
+  const admin = harness.issueAdminCookie();
+
+  assert.equal((await harness.get("/api/openai/status")).status, 401);
+  assert.equal((await harness.get("/api/openai/status", admin + "tampered")).status, 401);
+  assert.equal((await harness.post("/api/openai/login/start", {})).status, 401);
+  assert.equal((await harness.post("/api/openai/login/start", {}, admin + "tampered")).status, 401);
+  assert.equal((await harness.post("/api/openai/login/cancel", {})).status, 401);
+
+  assert.equal((await harness.post("/api/openai/login/start", {}, admin, "https://evil.invalid")).status, 403);
+  assert.equal((await harness.post("/api/openai/login/cancel", {}, admin, "https://evil.invalid")).status, 403);
+
+  const wrongType = await harness.app.request("/api/openai/login/start", {
+    method: "POST",
+    headers: { "Content-Type": "text/plain", Origin: ORIGIN, Cookie: admin },
+    body: "{}",
+  });
+
+  assert.equal(wrongType.status, 415);
+
+  const invalidBody = await harness.app.request("/api/openai/login/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: ORIGIN, Cookie: admin },
+    body: "not-json",
+  });
+
+  assert.equal(invalidBody.status, 400);
+
+  const dataDir = getDataDir();
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    join(dataDir, "auth.json"),
+    JSON.stringify({
+      openai: { type: "api_key", key: "sk-test-api-key" },
+      "openai-codex": {
+        type: "oauth",
+        access: "legacy-access",
+        refresh: "legacy-refresh",
+        expires: Date.now() + 3600_000,
+      },
+    }),
+    { mode: 0o600 },
+  );
+
+  const statusResponse = await harness.get("/api/openai/status", admin);
+  assert.equal(statusResponse.status, 200);
+  assert.equal(statusResponse.headers.get("cache-control"), "no-store");
+  assert.deepEqual(statusSchema.parse(await statusResponse.json()), {
+    connected: false,
+    login: { status: "idle" },
+  });
+});
+
+test("openai:login-and-restart", async (t) => {
+  const harness = createOpenAIHarness(t);
+  const admin = harness.issueAdminCookie();
+  const tokenCalls: URLSearchParams[] = [];
+
+  mockOpenAITokenEndpoint(t, (body) => {
+    tokenCalls.push(body);
+    const grantType = body.get("grant_type");
+
+    if (grantType === "authorization_code") {
+      return Response.json({
+        access_token: "access-token-initial",
+        refresh_token: "refresh-token-initial",
+        id_token: "id-token-initial",
+        expires_in: 60,
+        scope: DIRECT_SCOPE,
+      });
+    }
+
+    if (grantType === "refresh_token") {
+      assert.equal(body.get("refresh_token"), "refresh-token-initial");
+      assert.equal(body.get("client_id"), "issued-client-1");
+
+      return Response.json({
+        access_token: "access-token-refreshed",
+        refresh_token: "refresh-token-rotated",
+        expires_in: 3600,
+        scope: DIRECT_SCOPE,
+      });
+    }
+
+    throw new Error(`Unexpected grant_type: ${grantType}`);
+  });
+
+  const initial = await harness.getStatus(admin);
+  assert.deepEqual(initial, { connected: false, login: { status: "idle" } });
+
+  const started = await harness.startLogin(admin);
+  const authUrl = new URL(started.authorizationUrl);
+  assert.equal(authUrl.origin + authUrl.pathname, "https://auth.openai.com/api/accounts/authorize");
+  assert.equal(authUrl.searchParams.get("client_id"), "dynamic_agent_client");
+  assert.equal(authUrl.searchParams.get("agent_name_hint"), "ReviewLab");
+  assert.equal(authUrl.searchParams.get("redirect_uri"), REDIRECT_URI);
+  assert.equal(authUrl.searchParams.get("code_challenge_method"), "S256");
+  assert.match(authUrl.searchParams.get("ext_agent_host_id") ?? "", /^urn:uuid:[0-9a-f-]{36}$/);
+
+  const expectedState = authUrl.searchParams.get("state");
+  assert.ok(expectedState);
+
+  const wrongState = await fetch(`${CALLBACK_URL}?code=bad-code&state=wrong-state&client_id=issued-client-1`);
+  assert.equal(wrongState.status, 400);
+  assert.equal(tokenCalls.length, 0);
+
+  const pendingStatus = await harness.getStatus(admin);
+  assert.equal(pendingStatus.connected, false);
+  assert.equal(pendingStatus.login.status, "pending");
+
+  const validCallback = await fetch(
+    `${CALLBACK_URL}?code=auth-code-1&state=${encodeURIComponent(expectedState)}&client_id=issued-client-1`,
+  );
+
+  assert.equal(validCallback.status, 200);
+
+  const completed = await waitForStatus(
+    () => harness.getStatus(admin),
+    status => status.login.status === "completed",
+  );
+
+  assert.equal(completed.connected, true);
+  assert.equal(tokenCalls.length, 1);
+  assert.equal(tokenCalls[0]?.get("grant_type"), "authorization_code");
+  assert.equal(tokenCalls[0]?.get("code"), "auth-code-1");
+  assert.equal(tokenCalls[0]?.get("client_id"), "issued-client-1");
+  assert.equal(tokenCalls[0]?.get("redirect_uri"), REDIRECT_URI);
+  assert.ok(tokenCalls[0]?.get("code_verifier"));
+
+  const authFilePath = join(getDataDir(), "auth.json");
+  assert.equal(statSync(authFilePath).mode & 0o777, 0o600);
+
+  const restarted = harness.restart();
+  const afterRestart = await restarted.getStatus(admin);
+  assert.deepEqual(afterRestart, { connected: true, login: { status: "idle" } });
+
+  const runtime = await getConversationModelRuntime(AbortSignal.timeout(10_000));
+  const resolved = await runtime.getAuth("openai", { signal: AbortSignal.timeout(10_000) });
+  assert.equal(resolved?.source, "OAuth");
+  assert.equal(resolved?.auth.apiKey, "access-token-refreshed");
+  assert.equal(tokenCalls.length, 2);
+
+  const storedAfterRefresh = JSON.parse(readFileSync(authFilePath, "utf8")) as {
+    openai: { type: string; access: string; refresh: string; clientId: string };
+  };
+
+  assert.equal(storedAfterRefresh.openai.type, "oauth");
+  assert.equal(storedAfterRefresh.openai.access, "access-token-refreshed");
+  assert.equal(storedAfterRefresh.openai.refresh, "refresh-token-rotated");
+  assert.equal(storedAfterRefresh.openai.clientId, "issued-client-1");
+});
+
+test("openai:reconnect", async (t) => {
+  const harness = createOpenAIHarness(t);
+  const admin = harness.issueAdminCookie();
+  let exchangeCount = 0;
+
+  mockOpenAITokenEndpoint(t, () => {
+    exchangeCount++;
+
+    return Response.json({
+      access_token: `access-token-${exchangeCount}`,
+      refresh_token: `refresh-token-${exchangeCount}`,
+      id_token: `id-token-${exchangeCount}`,
+      expires_in: 3600,
+      scope: DIRECT_SCOPE,
+    });
+  });
+
+  const firstStart = await harness.startLogin(admin);
+  const firstAuthUrl = new URL(firstStart.authorizationUrl);
+  const firstHostId = firstAuthUrl.searchParams.get("ext_agent_host_id");
+  const firstState = firstAuthUrl.searchParams.get("state") ?? "";
+
+  const firstCallback = await fetch(
+    `${CALLBACK_URL}?code=code-1&state=${encodeURIComponent(firstState)}&client_id=client-1`,
+  );
+
+  assert.equal(firstCallback.status, 200);
+  await waitForStatus(() => harness.getStatus(admin), status => status.login.status === "completed");
+
+  const cancelledReconnect = await harness.startLogin(admin);
+  assert.equal(new URL(cancelledReconnect.authorizationUrl).searchParams.get("ext_agent_host_id"), firstHostId);
+  assert.equal((await harness.post("/api/openai/login/cancel", {}, admin)).status, 204);
+
+  const afterCancel = await harness.getStatus(admin);
+  assert.equal(afterCancel.connected, true);
+  assert.equal(afterCancel.login.status, "cancelled");
+
+  const authFilePath = join(getDataDir(), "auth.json");
+  const unchanged = JSON.parse(readFileSync(authFilePath, "utf8")) as { openai: { access: string } };
+  assert.equal(unchanged.openai.access, "access-token-1");
+
+  const secondStart = await harness.startLogin(admin);
+  const secondAuthUrl = new URL(secondStart.authorizationUrl);
+  assert.equal(secondAuthUrl.searchParams.get("ext_agent_host_id"), firstHostId);
+  const secondState = secondAuthUrl.searchParams.get("state") ?? "";
+
+  const secondCallback = await fetch(
+    `${CALLBACK_URL}?code=code-2&state=${encodeURIComponent(secondState)}&client_id=client-2`,
+  );
+
+  assert.equal(secondCallback.status, 200);
+
+  const reconnected = await waitForStatus(
+    () => harness.getStatus(admin),
+    status => status.login.status === "completed",
+  );
+
+  assert.equal(reconnected.connected, true);
+
+  const replaced = JSON.parse(readFileSync(authFilePath, "utf8")) as {
+    openai: { access: string; refresh: string; clientId: string };
+  };
+
+  assert.equal(replaced.openai.access, "access-token-2");
+  assert.equal(replaced.openai.refresh, "refresh-token-2");
+  assert.equal(replaced.openai.clientId, "client-2");
+});
+
+test("openai:failure-cancel-and-no-leaks", async (t) => {
+  const harness = createOpenAIHarness(t);
+  const admin = harness.issueAdminCookie();
+  const secretTokenLeak = "sk-secret-provider-body-value";
+  const secretRedirectLeak = "http://127.0.0.1:1455/auth/callback?code=secret-code&state=secret-state";
+
+  mockOpenAITokenEndpoint(t, () =>
+    new Response(`error details ${secretTokenLeak} ${secretRedirectLeak}`, { status: 500 }),
+  );
+
+  await harness.startLogin(admin);
+  assert.equal((await harness.post("/api/openai/login/cancel", {}, admin)).status, 204);
+  const cancelled = await harness.getStatus(admin);
+  assert.equal(cancelled.connected, false);
+  assert.equal(cancelled.login.status, "cancelled");
+
+  const deniedStart = await harness.startLogin(admin);
+  const deniedState = new URL(deniedStart.authorizationUrl).searchParams.get("state") ?? "";
+
+  const deniedResponse = await fetch(
+    `${CALLBACK_URL}?error=access_denied_raw_marker&state=${encodeURIComponent(deniedState)}`,
+  );
+
+  assert.equal(deniedResponse.status, 400);
+
+  const afterDenial = await waitForStatus(() => harness.getStatus(admin), status => status.login.status === "failed");
+  assert.equal(afterDenial.connected, false);
+  assert.equal(afterDenial.login.status, "failed");
+  assert.ok(!afterDenial.login.error.includes("access_denied_raw_marker"));
+  assert.ok(!afterDenial.login.error.includes(deniedState));
+
+  const failedExchangeStart = await harness.startLogin(admin);
+  const failedState = new URL(failedExchangeStart.authorizationUrl).searchParams.get("state") ?? "";
+
+  const callbackForFailure = await fetch(
+    `${CALLBACK_URL}?code=code-fail&state=${encodeURIComponent(failedState)}&client_id=client-fail`,
+  );
+
+  assert.equal(callbackForFailure.status, 200);
+
+  const afterExchangeFailure = await waitForStatus(
+    () => harness.getStatus(admin),
+    status => status.login.status === "failed",
+  );
+
+  assert.equal(afterExchangeFailure.connected, false);
+  assert.equal(afterExchangeFailure.login.status, "failed");
+  assert.ok(!afterExchangeFailure.login.error.includes(secretTokenLeak));
+  assert.ok(!afterExchangeFailure.login.error.includes(secretRedirectLeak));
+  assert.ok(!afterExchangeFailure.login.error.includes("code-fail"));
+  assert.ok(!afterExchangeFailure.login.error.includes(failedState));
+
+  const blocker = createServer();
+  blocker.listen(1455, callbackHost);
+  await once(blocker, "listening");
+
+  try {
+    const busyResponse = await harness.post("/api/openai/login/start", {}, admin);
+    assert.equal(busyResponse.status, 409);
+    const busyPayload = z.object({ error: z.string() }).parse(await busyResponse.json());
+    assert.match(busyPayload.error, /127\.0\.0\.1:1455/);
+    assert.equal((await harness.getStatus(admin)).connected, false);
+  } finally {
+    blocker.close();
+    await once(blocker, "close");
+  }
+
+  await harness.startLogin(admin);
+  assert.equal((await harness.post("/api/openai/login/cancel", {}, admin)).status, 204);
+});
+
+test("openai:timeout", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const harness = createOpenAIHarness(t);
+  const admin = harness.issueAdminCookie();
+
+  await harness.startLogin(admin);
+  assert.equal((await harness.getStatus(admin)).login.status, "pending");
+
+  t.mock.timers.tick(5 * 60_000);
+
+  const timedOut = await waitForStatus(() => harness.getStatus(admin), status => status.login.status === "failed");
+  assert.equal(timedOut.connected, false);
+  assert.equal(timedOut.login.status, "failed");
+  assert.match(timedOut.login.error, /timed out/i);
+
+  const retry = await harness.startLogin(admin);
+  assert.ok(retry.authorizationUrl.startsWith("https://"));
+  assert.equal((await harness.post("/api/openai/login/cancel", {}, admin)).status, 204);
+});
+
+test("openai:session-binding-and-logout", async (t) => {
+  const harness = createOpenAIHarness(t);
+  const sessionOne = harness.issueAdminSession();
+  const sessionTwo = harness.issueAdminSession();
+  let tokenRequests = 0;
+
+  mockOpenAITokenEndpoint(t, () => {
+    tokenRequests++;
+
+    return Response.json({
+      access_token: "access-token-session-three",
+      refresh_token: "refresh-token-session-three",
+      id_token: "id-token-session-three",
+      expires_in: 3600,
+      scope: DIRECT_SCOPE,
+    });
+  });
+
+  const startedByOne = await harness.startLogin(sessionOne.cookie);
+  const stateOne = new URL(startedByOne.authorizationUrl).searchParams.get("state") ?? "";
+
+  const statusForTwo = await harness.getStatus(sessionTwo.cookie);
+  assert.deepEqual(statusForTwo, { connected: false, login: { status: "idle" } });
+
+  assert.equal((await harness.post("/api/openai/login/start", {}, sessionTwo.cookie)).status, 409);
+  assert.equal((await harness.post("/api/openai/login/cancel", {}, sessionTwo.cookie)).status, 403);
+
+  revokeAdminSession(harness.database, sessionOne.token);
+  assert.equal((await harness.get("/api/openai/status", sessionOne.cookie)).status, 401);
+
+  const staleCallback = await fetch(
+    `${CALLBACK_URL}?code=stale-code&state=${encodeURIComponent(stateOne)}&client_id=stale-client`,
+  );
+
+  assert.equal(staleCallback.status, 200);
+
+  await waitForPortFree(1455);
+  assert.equal(tokenRequests, 0);
+  assert.deepEqual(await harness.getStatus(sessionTwo.cookie), {
+    connected: false,
+    login: { status: "idle" },
+  });
+
+  await harness.startLogin(sessionTwo.cookie);
+  revokeAdminSession(harness.database, sessionTwo.token);
+
+  const sessionThree = harness.issueAdminSession();
+  assert.deepEqual(await harness.getStatus(sessionThree.cookie), {
+    connected: false,
+    login: { status: "idle" },
+  });
+
+  const startedByThree = await harness.startLogin(sessionThree.cookie);
+  const stateThree = new URL(startedByThree.authorizationUrl).searchParams.get("state") ?? "";
+
+  const callbackThree = await fetch(
+    `${CALLBACK_URL}?code=valid-code-3&state=${encodeURIComponent(stateThree)}&client_id=client-3`,
+  );
+
+  assert.equal(callbackThree.status, 200);
+
+  const completed = await waitForStatus(
+    () => harness.getStatus(sessionThree.cookie),
+    status => status.login.status === "completed",
+  );
+
+  assert.equal(completed.connected, true);
+  assert.equal(tokenRequests, 1);
+});
+
+function createOpenAIHarness(t: TestContext) {
+  const resources = new DisposableStack();
+  const directory = resources.use(mkdtempDisposableSync(join(tmpdir(), "review-lab-openai-"))).path;
+  const previousHome = process.env.HOME;
+
+  process.env.HOME = directory;
+  assert.equal(homedir(), directory);
+
+  const database = resources.use(openDatabase(directory));
+  const publicUrl = new URL(ORIGIN);
+  let activeCookies: string[] = [];
+
+  function buildApp(targetDatabase: typeof database) {
+    const app = new Hono();
+    const requireAdmin = createRequireAdmin(targetDatabase);
+    const requireJson = createRequireJson(publicUrl);
+
+    registerOpenAI(app, targetDatabase, publicUrl, requireAdmin, requireJson);
+    app.all("/api/*", context => context.json({ error: "Unknown API operation." }, 404));
+
+    return app;
+  }
+
+  let app = buildApp(database);
+
+  t.after(async () => {
+    for (const cookie of activeCookies) {
+      try {
+        await app.request("/api/openai/login/cancel", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: ORIGIN, Cookie: cookie },
+          body: "{}",
+        });
+      } catch {
+        continue;
+      }
+    }
+
+    activeCookies = [];
+
+    if (previousHome === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = previousHome;
+    }
+
+    resources.dispose();
+  });
+
+  function issueAdminSession() {
+    const session = createAdminSession();
+    saveAdminSession(database, session);
+    const cookie = `admin_session=${session.token}`;
+    activeCookies.push(cookie);
+
+    return { token: session.token, cookie };
+  }
+
+  function issueAdminCookie() {
+    return issueAdminSession().cookie;
+  }
+
+  function createClient(targetApp: Hono) {
+    function get(path: string, cookie = "") {
+      return targetApp.request(path, { headers: cookie ? { Cookie: cookie } : undefined });
+    }
+
+    function post(path: string, body: Record<string, string>, cookie = "", source = ORIGIN) {
+      return targetApp.request(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: source, Cookie: cookie },
+        body: JSON.stringify(body),
+      });
+    }
+
+    async function getStatus(cookie: string) {
+      const response = await get("/api/openai/status", cookie);
+      assert.equal(response.status, 200);
+
+      return statusSchema.parse(await response.json());
+    }
+
+    async function startLogin(cookie: string) {
+      const response = await post("/api/openai/login/start", {}, cookie);
+      assert.equal(response.status, 200);
+
+      return startSchema.parse(await response.json());
+    }
+
+    return { app: targetApp, get, post, getStatus, startLogin };
+  }
+
+  function restart() {
+    const reopened = resources.use(openDatabase(directory));
+    app = buildApp(reopened);
+
+    return createClient(app);
+  }
+
+  return {
+    ...createClient(app),
+    database,
+    issueAdminSession,
+    issueAdminCookie,
+    restart,
+  };
+}
+
+function createRequireAdmin(database: ReturnType<typeof openDatabase>) {
+  return createMiddleware<{ Variables: { adminToken: string } }>(async (context, next) => {
+    const token = getCookie(context, "admin_session");
+
+    if (!token || !hasAdminSession(database, token)) {
+      return context.json({ error: "Sign in required." }, 401);
+    }
+
+    context.set("adminToken", token);
+    await next();
+  });
+}
+
+function createRequireJson(publicUrl: URL): MiddlewareHandler {
+  return async (context, next) => {
+    context.header("Cache-Control", "no-store");
+
+    if (context.req.header("Origin") !== publicUrl.origin) {
+      return context.json({ error: "Invalid request origin." }, 403);
+    }
+
+    const type = context.req.header("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
+
+    if (type !== "application/json") {
+      return context.json({ error: "Expected application/json." }, 415);
+    }
+
+    await next();
+  };
+}
+
+function mockOpenAITokenEndpoint(t: TestContext, handler: (body: URLSearchParams) => Response | Promise<Response>) {
+  const realFetch = globalThis.fetch;
+
+  t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (url === TOKEN_ENDPOINT) {
+      if (init?.signal?.aborted) {
+        throw new DOMException("The operation was aborted.", "AbortError");
+      }
+
+      const body = init?.body instanceof URLSearchParams
+        ? init.body
+        : new URLSearchParams(typeof init?.body === "string" ? init.body : "");
+
+      return handler(body);
+    }
+
+    return realFetch(input, init);
+  });
+}
+
+async function waitForStatus<T>(read: () => Promise<T>, predicate: (value: T) => boolean): Promise<T> {
+  const deadline = Date.now() + 5_000;
+
+  while (Date.now() < deadline) {
+    const value = await read();
+
+    if (predicate(value)) {
+      return value;
+    }
+
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+
+  return read();
+}
+
+async function selectCallbackHost(): Promise<string> {
+  const configured = process.env.PI_OAUTH_CALLBACK_HOST?.trim();
+
+  if (configured) {
+    return configured;
+  }
+
+  for (let octet = 1; octet <= 20; octet++) {
+    const host = `127.0.0.${octet}`;
+
+    if (await canBindPort(host, 1455)) {
+      if (host !== "127.0.0.1") {
+        process.env.PI_OAUTH_CALLBACK_HOST = host;
+      }
+
+      return host;
+    }
+  }
+
+  return "127.0.0.1";
+}
+
+function canBindPort(host: string, port: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const server = createServer();
+    server.once("error", () => resolve(false));
+    server.listen(port, host, () => {
+      server.close(() => resolve(true));
+    });
+  });
+}
+
+async function waitForPortFree(port: number) {
+  const deadline = Date.now() + 5_000;
+
+  while (Date.now() < deadline) {
+    if (await canBindPort(callbackHost, port)) {
+      return;
+    }
+
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+
+  assert.fail(`Port ${port} was not released in time`);
+}
