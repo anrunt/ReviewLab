@@ -290,6 +290,7 @@ test("openai:failure-cancel-and-no-leaks", async (t) => {
   );
 
   assert.equal(deniedResponse.status, 400);
+  assert.doesNotMatch(await deniedResponse.text(), /access_denied_raw_marker/);
 
   const afterDenial = await waitForStatus(() => harness.getStatus(admin), status => status.login.status === "failed");
   assert.equal(afterDenial.connected, false);
@@ -305,6 +306,9 @@ test("openai:failure-cancel-and-no-leaks", async (t) => {
   );
 
   assert.equal(callbackForFailure.status, 200);
+  const callbackPage = await callbackForFailure.text();
+  assert.doesNotMatch(callbackPage, /authentication (completed|successful)/i);
+  assert.match(callbackPage, /return to .*check/i);
 
   const afterExchangeFailure = await waitForStatus(
     () => harness.getStatus(admin),
@@ -334,6 +338,18 @@ test("openai:failure-cancel-and-no-leaks", async (t) => {
   }
 
   await harness.startLogin(admin);
+  assert.equal((await harness.post("/api/openai/login/cancel", {}, admin)).status, 204);
+});
+
+test("openai:ignore-unrelated-denial", async t => {
+  const harness = createOpenAIHarness(t);
+  const admin = harness.issueAdminCookie();
+  await harness.startLogin(admin);
+
+  const unrelated = await fetch(`${CALLBACK_URL}?error=stale_denial&state=other-login`);
+  assert.equal(unrelated.status, 400);
+  assert.doesNotMatch(await unrelated.text(), /stale_denial/);
+  assert.equal((await harness.getStatus(admin)).login.status, "pending");
   assert.equal((await harness.post("/api/openai/login/cancel", {}, admin)).status, 204);
 });
 
@@ -595,7 +611,7 @@ async function waitForStatus<T>(read: () => Promise<T>, predicate: (value: T) =>
     await new Promise<void>(resolve => setImmediate(resolve));
   }
 
-  return read();
+  assert.fail("OpenAI status did not reach the expected state within five seconds.");
 }
 
 async function selectCallbackHost(): Promise<string> {

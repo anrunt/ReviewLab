@@ -1,0 +1,49 @@
+diff --git a/dist/auth/oauth/openai-chatgpt.js b/dist/auth/oauth/openai-chatgpt.js
+index a351c28f6972d3ede55ca09f812778a787ce6f16..4daf4d57d6197083c0b9447a882a97ba1f0b9218 100644
+--- a/dist/auth/oauth/openai-chatgpt.js
++++ b/dist/auth/oauth/openai-chatgpt.js
+@@ -6,7 +6,7 @@
+  */
+ import { randomBytes } from "node:crypto";
+ import { createServer } from "node:http";
+-import { oauthErrorHtml, oauthSuccessHtml } from "../../utils/oauth-page.js";
++import { oauthErrorHtml } from "../../utils/oauth-page.js";
+ import { getProviderEnvValue } from "../../utils/provider-env.js";
+ import { generatePKCE } from "./pkce.js";
+ // every login registers a new client with this ID; OpenAI returns the issued client ID in the callback
+@@ -59,7 +59,7 @@ function authorizationResultFromManualInput(input, expectedState) {
+     return authorizationResultFromCallback(url, expectedState);
+ }
+ function sendHtml(response, status, body) {
+-    response.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
++    response.writeHead(status, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+     response.end(body);
+ }
+ function startCallbackServer(expectedState) {
+@@ -77,10 +77,13 @@ function startCallbackServer(expectedState) {
+                     sendHtml(response, 404, oauthErrorHtml("Callback route not found."));
+                     return;
+                 }
+-                const error = url.searchParams.get("error");
+-                if (error) {
+-                    sendHtml(response, 400, oauthErrorHtml("ChatGPT was not connected.", `Error: ${error}`));
+-                    rejectResult(new Error(`ChatGPT authorization failed: ${error}`));
++                if (url.searchParams.get("state") !== expectedState) {
++                    sendHtml(response, 400, oauthErrorHtml("OAuth state mismatch."));
++                    return;
++                }
++                if (url.searchParams.has("error")) {
++                    sendHtml(response, 400, oauthErrorHtml("ChatGPT was not connected."));
++                    rejectResult(new Error("ChatGPT authorization failed."));
+                     return;
+                 }
+                 let authorizationResult;
+@@ -92,7 +95,7 @@ function startCallbackServer(expectedState) {
+                     sendHtml(response, 400, oauthErrorHtml(message));
+                     return;
+                 }
+-                sendHtml(response, 200, oauthSuccessHtml("ChatGPT authentication completed. You can close this window."));
++                sendHtml(response, 200, "<!doctype html><html lang=en><meta charset=utf-8><title>ChatGPT sign-in</title><p>Return to Review Lab to check the result of your sign-in.</p></html>");
+                 resolveResult(authorizationResult);
+             }
+             catch {
