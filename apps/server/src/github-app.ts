@@ -41,15 +41,12 @@ const convertedGitHubAppSchema = z.object({
   id: z.number().int().positive(),
   slug: z.string().min(1),
   name: z.string().min(1),
-  html_url: z.url(),
   pem: z.string().min(1),
   webhook_secret: z.string().min(1),
   owner: z.object({
-    id: z.number().int().positive(),
     login: z.string().min(1),
     type: z.enum(["User", "Organization"]),
   }),
-  created_at: z.string().min(1),
 });
 
 type ConvertedGitHubApp = z.infer<typeof convertedGitHubAppSchema>;
@@ -204,14 +201,11 @@ export function registerGitHubApp(
       appId: exchanged.app.id,
       slug: exchanged.app.slug,
       name: exchanged.app.name,
-      htmlUrl: exchanged.app.html_url,
-      ownerId: exchanged.app.owner.id,
       ownerLogin: exchanged.app.owner.login,
       ownerType: exchanged.app.owner.type,
       webhookUrl: registration.webhookUrl,
       privateKey: exchanged.app.pem,
       webhookSecret: exchanged.app.webhook_secret,
-      createdAt: exchanged.app.created_at,
     });
 
     if (!saved) {

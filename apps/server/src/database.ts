@@ -27,35 +27,28 @@ const gitHubAppTablesSql = `
     app_id INTEGER NOT NULL,
     slug TEXT NOT NULL,
     name TEXT NOT NULL,
-    html_url TEXT NOT NULL,
-    owner_id INTEGER NOT NULL,
     owner_login TEXT NOT NULL,
     owner_type TEXT NOT NULL CHECK (owner_type IN ('User', 'Organization')),
     webhook_url TEXT NOT NULL,
     private_key TEXT NOT NULL,
-    webhook_secret TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    webhook_secret TEXT NOT NULL
   ) STRICT;
 `;
 
 const appSummaryColumns = `
-  app_id AS appId, slug, name, html_url AS htmlUrl, owner_id AS ownerId,
-  owner_login AS ownerLogin, owner_type AS ownerType, webhook_url AS webhookUrl, created_at AS createdAt
+  slug, name, owner_login AS ownerLogin, owner_type AS ownerType, webhook_url AS webhookUrl
 `;
 
 const appSummary = z.object({
-  appId: z.number().int().positive(),
   slug: z.string().min(1),
   name: z.string().min(1),
-  htmlUrl: z.url(),
-  ownerId: z.number().int().positive(),
   ownerLogin: z.string().min(1),
   ownerType: z.enum(["User", "Organization"]),
   webhookUrl: z.url(),
-  createdAt: z.string().min(1),
 });
 
 const appCredentials = appSummary.extend({
+  appId: z.number().int().positive(),
   privateKey: z.string().min(1),
   webhookSecret: z.string().min(1),
 });
@@ -167,7 +160,7 @@ export function getGitHubAppSummary(database: DatabaseSync) {
 
 export function getGitHubAppCredentials(database: DatabaseSync) {
   const row = database.prepare(`
-    SELECT ${appSummaryColumns}, private_key AS privateKey, webhook_secret AS webhookSecret
+    SELECT app_id AS appId, ${appSummaryColumns}, private_key AS privateKey, webhook_secret AS webhookSecret
     FROM github_app WHERE id = 1
   `).get();
 
@@ -210,13 +203,12 @@ export function consumeGitHubAppRegistration(database: DatabaseSync, stateDigest
 export function saveGitHubApp(database: DatabaseSync, app: z.infer<typeof appCredentials>) {
   const result = database.prepare(`
     INSERT INTO github_app (
-      id, app_id, slug, name, html_url, owner_id, owner_login, owner_type,
-      webhook_url, private_key, webhook_secret, created_at
-    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      id, app_id, slug, name, owner_login, owner_type, webhook_url, private_key, webhook_secret
+    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO NOTHING
   `).run(
-    app.appId, app.slug, app.name, app.htmlUrl, app.ownerId, app.ownerLogin,
-    app.ownerType, app.webhookUrl, app.privateKey, app.webhookSecret, app.createdAt,
+    app.appId, app.slug, app.name, app.ownerLogin, app.ownerType,
+    app.webhookUrl, app.privateKey, app.webhookSecret,
   );
 
   return result.changes === 1;
@@ -290,7 +282,7 @@ function validateAndMigrateDatabase(database: DatabaseSync) {
   `).get();
 
   database.prepare(`
-    SELECT id, app_id, slug, name, html_url, owner_id, owner_login, owner_type, webhook_url, private_key, webhook_secret, created_at
+    SELECT id, app_id, slug, name, owner_login, owner_type, webhook_url, private_key, webhook_secret
     FROM github_app
     LIMIT 1
   `).get();

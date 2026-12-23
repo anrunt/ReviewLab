@@ -10,15 +10,11 @@ const gitHubAppStatusSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("needs_installation"),
     app: z.object({
-      appId: z.number().int().positive(),
       slug: z.string().min(1),
       name: z.string().min(1),
-      htmlUrl: z.url(),
-      ownerId: z.number().int().positive(),
       ownerLogin: z.string().min(1),
       ownerType: z.enum(["User", "Organization"]),
       webhookUrl: z.string().min(1),
-      createdAt: z.string().min(1),
     }),
   }),
 ]);
@@ -307,10 +303,6 @@ function NeedsInstallationView({
           <dd className="font-medium text-slate-900">
             {app.ownerLogin} ({app.ownerType === "Organization" ? "Organization" : "Personal account"})
           </dd>
-        </div>
-        <div className="flex justify-between gap-4">
-          <dt className="text-slate-600">App ID</dt>
-          <dd className="font-mono text-slate-900">{app.appId}</dd>
         </div>
         <div className="flex justify-between gap-4">
           <dt className="text-slate-600">Webhook</dt>

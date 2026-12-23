@@ -44,15 +44,11 @@ const statusNotRegisteredSchema = z.object({
 const statusNeedsInstallationSchema = z.object({
   status: z.literal("needs_installation"),
   app: z.object({
-    appId: z.number().int().positive(),
     slug: z.string().min(1),
     name: z.string().min(1),
-    htmlUrl: z.url(),
-    ownerId: z.number().int().positive(),
     ownerLogin: z.string().min(1),
     ownerType: z.enum(["User", "Organization"]),
     webhookUrl: z.string().min(1),
-    createdAt: z.string().min(1),
   }),
 });
 
@@ -140,18 +136,15 @@ test("github-app:manifest-and-registration-personal", async (t) => {
   assert.equal(registeredStatusResponse.status, 200);
   const registeredStatusText = await registeredStatusResponse.text();
   assertNoSecrets(registeredStatusText);
+  assert.doesNotMatch(registeredStatusText, /42001|appId|ownerId|htmlUrl|createdAt/);
   assert.deepEqual(statusNeedsInstallationSchema.parse(JSON.parse(registeredStatusText)), {
     status: "needs_installation",
     app: {
-      appId: 42001,
       slug: "review-lab-personal",
       name: "Review Lab",
-      htmlUrl: "https://github.com/apps/review-lab-personal",
-      ownerId: 101,
       ownerLogin: "octocat",
       ownerType: "User",
       webhookUrl: "https://review.example.com/api/github/webhook",
-      createdAt: "2026-03-01T12:00:00Z",
     },
   });
 
@@ -164,7 +157,7 @@ test("github-app:manifest-and-registration-personal", async (t) => {
   assert.equal(restartedStatusResponse.status, 200);
   const restartedStatusText = await restartedStatusResponse.text();
   assertNoSecrets(restartedStatusText);
-  assert.equal(statusNeedsInstallationSchema.parse(JSON.parse(restartedStatusText)).app.appId, 42001);
+  assert.equal(statusNeedsInstallationSchema.parse(JSON.parse(restartedStatusText)).app.slug, "review-lab-personal");
 
   const credentials = getGitHubAppCredentials(restarted.database);
   assert.ok(credentials);
@@ -232,7 +225,7 @@ test("github-app:manifest-and-registration-organization", async (t) => {
   const status = statusNeedsInstallationSchema.parse(await statusResponse.json());
   assert.equal(status.app.ownerType, "Organization");
   assert.equal(status.app.ownerLogin, "acme-org");
-  assert.equal(status.app.appId, 99002);
+  assert.equal(getGitHubAppCredentials(harness.database)?.appId, 99002);
 });
 
 test("github-app:requires-public-https", async (t) => {
