@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { CredentialSynchronizationError, ModelRuntime } from "@earendil-works/pi-coding-agent";
 
@@ -150,5 +150,17 @@ export function getInstallationId() {
 }
 
 export function getDataDir() {
-  return join(homedir(), ".local", "share", "reviewLab");
+  const configured = process.env.DATA_DIR;
+
+  if (configured === undefined) {
+    return join(homedir(), ".local", "share", "reviewLab");
+  }
+
+  const trimmed = configured.trim();
+
+  if (trimmed.length === 0 || trimmed.includes("\0")) {
+    throw new Error("Invalid DATA_DIR. Set a non-empty directory path or unset DATA_DIR.");
+  }
+
+  return resolve(trimmed);
 }

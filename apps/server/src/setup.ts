@@ -23,11 +23,11 @@ export class Setup {
     this.path = join(dataDir, "setup-code");
   }
 
-  start(configured: boolean, publicUrl: URL, showSetupDetails: boolean) {
+  start(configured: boolean, publicUrl: URL) {
     rmSync(this.path, { force: true });
 
     if (configured) {
-      return;
+      return undefined;
     }
 
     const code = generateCode();
@@ -41,11 +41,7 @@ export class Setup {
     const timer = setTimeout(() => this.removeCode(), codeLifetimeMs).unref();
     this.code = { digest: codeDigest(code), expiresAt, timer };
 
-    if (showSetupDetails) {
-      console.log(details);
-    }
-
-    console.log(`Read the setup code from ${this.path}`);
+    return details;
   }
 
   verify(code: string): Verification {
