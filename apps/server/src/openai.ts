@@ -1,8 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { getAuthStatus, getInstallationId, getModelRuntime } from "@review-lab/reviewer/auth";
 import type { Hono, MiddlewareHandler } from "hono";
-import { bodyLimit } from "hono/body-limit";
-import { z } from "zod";
 import { hasAdminSession, sessionExpiresAt } from "./admin-session.js";
 
 const loginTimeout = 5 * 60_000;
@@ -15,7 +13,9 @@ type LoginView =
   | { status: "pending"; phase: "awaiting_browser" | "exchanging"; authorizationUrl?: string }
   | { status: "completed" }
   | { status: "cancelled"; message: string }
-  | { status: "failed"; error: string };
+  | { status: "failed"; error: string; code?: "port_busy" };
+
+type AdminMiddleware = MiddlewareHandler<{ Variables: { adminToken: string } }>;
 
 interface LoginAttempt {
   owner: string;
@@ -27,8 +27,8 @@ interface LoginAttempt {
 export function registerOpenAI(
   app: Hono,
   database: DatabaseSync,
-  requireAdmin: MiddlewareHandler<{ Variables: { adminToken: string } }>,
-  requireJson: MiddlewareHandler,
+  requireAdmin: AdminMiddleware,
+  requireAdminAction: AdminMiddleware,
 ) {
   let attempt: LoginAttempt | undefined;
 
@@ -47,19 +47,7 @@ export function registerOpenAI(
     }
   });
 
-  const limitBody = bodyLimit({ maxSize: 1024, onError: c => c.json({ error: "Request too large." }, 413) });
-
-  const checkBody: MiddlewareHandler = async (context, next) => {
-    const body = await context.req.json().catch(() => null);
-
-    if (!z.object({}).safeParse(body).success) {
-      return context.json({ error: "Expected a JSON object." }, 400);
-    }
-
-    await next();
-  };
-
-  app.post("/api/openai/login/start", requireJson, requireAdmin, limitBody, checkBody, async context => {
+  app.post("/api/openai/login/start", requireAdminAction, async context => {
     await discardExpiredLogin();
 
     if (attempt?.view.status === "pending") {
@@ -88,15 +76,15 @@ export function registerOpenAI(
     });
 
     if (!authorizationUrl) {
-      const error = login.view.status === "failed" ? login.view.error : loginError;
+      const failure = login.view.status === "failed" ? login.view : undefined;
 
-      return context.json({ error }, error === busyPort ? 409 : 500);
+      return context.json({ error: failure?.error ?? loginError }, failure?.code === "port_busy" ? 409 : 500);
     }
 
     return context.json({ status: "pending", authorizationUrl });
   });
 
-  app.post("/api/openai/login/cancel", requireJson, requireAdmin, limitBody, checkBody, async context => {
+  app.post("/api/openai/login/cancel", requireAdminAction, async context => {
     await discardExpiredLogin();
 
     if (attempt?.view.status === "pending") {
@@ -183,7 +171,7 @@ async function runLogin(database: DatabaseSync, login: LoginAttempt, timeout: nu
     } else if (controller.signal.reason instanceof DOMException) {
       login.view = { status: "cancelled", message: "OpenAI sign-in was cancelled." };
     } else if (error instanceof Error && error.message.includes("Port 1455 is in use")) {
-      login.view = { status: "failed", error: busyPort };
+      login.view = { status: "failed", code: "port_busy", error: busyPort };
     } else {
       login.view = { status: "failed", error: loginError };
     }

@@ -30,11 +30,16 @@ const errorResponseSchema = z.object({
 
 type OpenAIStatus = z.infer<typeof openAIStatusSchema>;
 
+type PanelError = {
+  message: string;
+  unconfirmedAt?: OpenAIStatus["login"]["status"];
+};
+
 export function OpenAISection() {
   const navigate = useNavigate();
   const [status, setStatus] = useState<OpenAIStatus | null>(null);
   const [action, setAction] = useState<"start" | "cancel" | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<PanelError | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
@@ -59,15 +64,23 @@ export function OpenAISection() {
       }
 
       if (result.kind === "error") {
-        setError(result.error);
+        setError({ message: result.error });
         setStatus(null);
 
         return;
       }
 
       setStatus(result.status);
+      const loginStatus = result.status.login.status;
+      setError(previous => {
+        if (previous?.unconfirmedAt && loginStatus !== "idle" && loginStatus !== previous.unconfirmedAt) {
+          return null;
+        }
 
-      if (result.status.login.status === "pending") {
+        return previous;
+      });
+
+      if (loginStatus === "pending") {
         timer = window.setTimeout(load, 1500);
       }
     }
@@ -82,7 +95,7 @@ export function OpenAISection() {
 
   async function changeLogin(operation: "start" | "cancel") {
     setAction(operation);
-    setError("");
+    setError(null);
 
     try {
       const response = await fetch(`/api/openai/login/${operation}`, {
@@ -100,7 +113,7 @@ export function OpenAISection() {
 
       if (!response.ok) {
         const payload = errorResponseSchema.safeParse(await response.json());
-        setError(payload.success ? payload.data.error : "Couldn’t update OpenAI sign-in. Please try again.");
+        setError({ message: payload.success ? payload.data.error : "Couldn’t update OpenAI sign-in. Please try again." });
 
         return;
       }
@@ -113,7 +126,10 @@ export function OpenAISection() {
         }
       }
     } catch {
-      setError("Couldn’t confirm the sign-in request. Check the connection status and try again.");
+      setError({
+        message: "Couldn’t confirm the sign-in request. Check the connection status and try again.",
+        unconfirmedAt: status?.login.status,
+      });
     } finally {
       setAction(null);
       setReloadKey(value => value + 1);
@@ -134,12 +150,12 @@ export function OpenAISection() {
       <section className="mt-6 border-t border-slate-200 pt-6">
         <h2 className="text-lg font-semibold tracking-tight">OpenAI</h2>
         <p role="alert" className="mt-2 text-sm text-red-700">
-          {error || "Couldn’t check OpenAI connection status."}
+          {error?.message ?? "Couldn’t check OpenAI connection status."}
         </p>
         <button
           type="button"
           onClick={() => {
-            setError("");
+            setError(null);
             setReloadKey(value => value + 1);
           }}
           className="mt-4 cursor-pointer rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-indigo-600"
@@ -210,7 +226,7 @@ export function OpenAISection() {
       )}
 
       {error ? (
-        <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>
+        <p role="alert" className="mt-3 text-sm text-red-700">{error.message}</p>
       ) : login.status === "completed" && status.connected ? (
         <p className="mt-3 text-sm font-medium text-emerald-700">OpenAI account connected.</p>
       ) : login.status === "cancelled" ? (
