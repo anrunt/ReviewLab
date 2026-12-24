@@ -19,14 +19,14 @@ export function saveAdminSession(database: DatabaseSync, session: { digest: stri
 }
 
 export function hasAdminSession(database: DatabaseSync, token: string | undefined): boolean {
-  if (!token) {
-    return false;
-  }
+  return token !== undefined && sessionExpiresAt(database, token) > Date.now();
+}
 
-  const session = database.prepare("SELECT 1 FROM admin_session WHERE token_digest = ? AND expires_at > ?")
-    .get(digestSessionToken(token), Date.now());
+export function sessionExpiresAt(database: DatabaseSync, token: string) {
+  const session = database.prepare("SELECT expires_at FROM admin_session WHERE token_digest = ?")
+    .get(digestSessionToken(token));
 
-  return session !== undefined;
+  return typeof session?.expires_at === "number" ? session.expires_at : 0;
 }
 
 export function revokeAdminSession(database: DatabaseSync, token: string) {

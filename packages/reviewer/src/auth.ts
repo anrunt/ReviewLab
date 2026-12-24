@@ -5,6 +5,8 @@ import { join, resolve } from "node:path";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { CredentialSynchronizationError, ModelRuntime } from "@earendil-works/pi-coding-agent";
 
+export { CredentialSynchronizationError };
+
 export const supportedProviderIds: readonly string[] = [
   "anthropic",
   "openai",
