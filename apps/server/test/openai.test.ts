@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { getConversationModelRuntime, getDataDir } from "@review-lab/reviewer/auth";
+import { getConversationModelRuntime, getDataDir, getModelRuntime } from "@review-lab/reviewer/auth";
 import type { Hono } from "hono";
 import { z } from "zod";
 import { createAdminSession, revokeAdminSession, saveAdminSession } from "../src/admin-session.js";
@@ -442,6 +442,58 @@ test("openai:session-binding-and-logout", async (t) => {
 
   assert.equal(completed.connected, true);
   assert.equal(tokenRequests, 1);
+});
+
+test("openai:cancel-after-credential-save", { timeout: 10_000 }, async t => {
+  const harness = createOpenAIHarness(t);
+  const admin = harness.issueAdminCookie();
+  const authPath = join(getDataDir(), "auth.json");
+  mkdirSync(getDataDir(), { recursive: true, mode: 0o700 });
+  writeFileSync(authPath, JSON.stringify({
+    openai: { type: "oauth", access: "previous-access", refresh: "previous-refresh", expires: Date.now() + 3600_000 },
+  }), { mode: 0o600 });
+
+  mockOpenAITokenEndpoint(t, () => Response.json({
+    access_token: "replacement-access",
+    refresh_token: "replacement-refresh",
+    id_token: "replacement-id",
+    expires_in: 3600,
+    scope: DIRECT_SCOPE,
+  }));
+
+  const synchronization = new EventEmitter();
+  const runtime = await getModelRuntime();
+
+  const prototype = Object.getPrototypeOf(runtime) as {
+    refreshProviderAvailability(providerId: string, signal: AbortSignal): Promise<void>;
+  };
+
+  t.mock.method(prototype, "refreshProviderAvailability", async (_providerId: string, signal: AbortSignal) => {
+    synchronization.emit("started");
+    signal.throwIfAborted();
+    await once(signal, "abort");
+    signal.throwIfAborted();
+  });
+
+  const { authorizationUrl } = await harness.startLogin(admin);
+  const state = new URL(authorizationUrl).searchParams.get("state");
+  assert.ok(state);
+
+  const [callback] = await Promise.all([
+    fetch(`${CALLBACK_URL}?code=late&state=${encodeURIComponent(state)}&client_id=client`),
+    once(synchronization, "started", { signal: AbortSignal.timeout(5000) }),
+  ]);
+
+  assert.equal(callback.status, 200);
+
+  assert.equal((await harness.post("/api/openai/login/cancel", {}, admin)).status, 204);
+  const status = await harness.getStatus(admin);
+  assert.equal(status.connected, true);
+  assert.equal(status.login.status, "failed");
+  assert.match(status.login.error, /credentials were saved.*synchronization/i);
+
+  const saved = JSON.parse(readFileSync(authPath, "utf8")) as { openai: { access: string } };
+  assert.equal(saved.openai.access, "replacement-access");
 });
 
 test("openai:logout-during-exchange", async t => {

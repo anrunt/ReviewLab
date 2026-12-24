@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { getAuthStatus, getInstallationId, getModelRuntime } from "@review-lab/reviewer/auth";
+import { CredentialSynchronizationError, getAuthStatus, getInstallationId, getModelRuntime } from "@review-lab/reviewer/auth";
 import type { Hono, MiddlewareHandler } from "hono";
 import { hasAdminSession, sessionExpiresAt } from "./admin-session.js";
 
@@ -166,7 +166,12 @@ async function runLogin(database: DatabaseSync, login: LoginAttempt, timeout: nu
 
     login.view = { status: "completed" };
   } catch (error) {
-    if (controller.signal.reason === "timeout") {
+    if (error instanceof CredentialSynchronizationError) {
+      login.view = {
+        status: "failed",
+        error: "OpenAI credentials were saved, but runtime synchronization could not be confirmed.",
+      };
+    } else if (controller.signal.reason === "timeout") {
       login.view = { status: "failed", error: "OpenAI sign-in timed out. Please try again." };
     } else if (controller.signal.reason instanceof DOMException) {
       login.view = { status: "cancelled", message: "OpenAI sign-in was cancelled." };
