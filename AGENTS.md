@@ -11,6 +11,7 @@
 - Treat my suggestions as hypotheses unless explicitly stated as requirements. Challenge them when evidence warrants it.
 - Consider whether the problem needs solving now. Weigh MVP scope, maintenance cost, and doing nothing.
 - When delegated a whole task, present one plan. Once approved, execute it independently. Ask again only for scope changes or significant unresolved decisions.
+- Don't worry about database migrations, the app is still in development
 
 ## Agent skills
 

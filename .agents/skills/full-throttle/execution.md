@@ -118,6 +118,5 @@ the user for a decision.
 
 ## 4. Walk through the implementation
 
-If the work included code changes, follow [walkthrough.md](walkthrough.md) once
-in the lead thread, immediately after the final report. Skip this step
-if the user requests a brief summary or opts out of the walkthrough.
+After the final report, start [walkthrough.md](walkthrough.md)
+in the lead thread unless no code changed or the user opts out.

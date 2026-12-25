@@ -1,34 +1,54 @@
-# Implementation walkthrough
+# Interactive implementation walkthrough
 
-Use `$explain` to guide the user in Polish as a pair programming partner.
-Give it the final files and functions changed across the approved tickets,
-including reviewed simplifications and changes already committed.
+Use `$explain` on the final integrated implementation, including
+reviewed simplifications and committed changes.
 
-## 1. Establish context
+## 1. Plan the stages
 
-Explain what the application could do before, what was missing and what
-it can do now. Sketch the end-to-end flow in ASCII when useful.
+Divide the work into numbered stages by conceptual dependencies and
+execution order. Present a short roadmap and teach one stage per
+response.
 
-## 2. Walk through the code
+Start with the underlying problem, unfamiliar domain concepts and
+relevant architectural decisions before entering the code.
 
-Group changes by functionality. Follow a concrete example from entry point
-to result, tracing data and state across functions and files.
+## 2. Trace the execution
 
-For each important mechanism, show a focused snippet with a clickable
-link to the relevant lines. Explain how it works, why it exists and the
-syntax, APIs or programming concepts needed to understand it.
+Choose a realistic example with concrete values and follow it
+consistently from the initial user action to the final result.
 
-When a simpler approach would fail, show it with the same input.
-Trace where it breaks down using actual values or an execution timeline.
-Return to the implementation and explain its trade-offs.
-Keep routine boilerplate brief.
+Organize each stage into numbered steps following execution order
+across files, functions and system boundaries.
 
-## 3. Reinforce understanding
+At each important step:
 
-Recap the key concepts. End with one practical question about the code.
-Ask the user to predict an outcome or explain a decision. Wait for their
-answer before revealing the solution.
+- Show the relevant code with clickable file and line references.
+- Show the actual shape and example values of incoming data.
+- Explain what the code does and why it is necessary.
+- Trace transformations, validation, side effects and state changes.
+- Show the resulting data and where it goes next.
+- Explain relevant failure paths and their observable consequences.
 
-If they misunderstand a step, trace the first point where their prediction
-diverges from execution. Use a simpler example if needed, then return to
-the project code.
+Make intermediate state visible through example payloads, HTTP
+requests and responses, database rows and variable values. Use
+fictional values for credentials and secrets.
+
+Pause at non-obvious mechanisms to explain underlying concepts and
+compare plausible alternatives on the same scenario, then return to
+the trace.
+
+## 3. Interact and resume
+
+End each stage at a natural breakpoint, preview what comes next and
+wait for the user. Use prediction questions on the current example
+when useful, and answer follow-up questions before advancing.
+
+Start subsequent stages by restoring the execution context, including
+the current location and relevant state. Respect requests to skip
+questions or combine stages.
+
+## 4. Close
+
+Where relevant, cover persistence, migrations, restart behavior, test
+and browser coverage, mocks and unverified gaps. Recap the full data
+flow, key decisions and scope boundaries.
