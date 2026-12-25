@@ -6,7 +6,7 @@ import { saveAdminSession } from "./admin-session.js";
 
 const applicationId = 0x524C4142;
 
-const schemaVersion = 3;
+const schemaVersion = 4;
 
 const appSummaryColumns = `
   slug, name, owner_login AS ownerLogin, owner_type AS ownerType, webhook_url AS webhookUrl
@@ -22,6 +22,7 @@ const appSummary = z.object({
 
 const appCredentials = appSummary.extend({
   appId: z.number().int().positive(),
+  ownerId: z.number().int().positive(),
   privateKey: z.string().min(1),
   webhookSecret: z.string().min(1),
 });
@@ -75,11 +76,17 @@ export function openDatabase(dataDir: string) {
           app_id INTEGER NOT NULL,
           slug TEXT NOT NULL,
           name TEXT NOT NULL,
+          owner_id INTEGER NOT NULL,
           owner_login TEXT NOT NULL,
           owner_type TEXT NOT NULL CHECK (owner_type IN ('User', 'Organization')),
           webhook_url TEXT NOT NULL,
           private_key TEXT NOT NULL,
           webhook_secret TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE github_repository (
+          id INTEGER PRIMARY KEY,
+          installation_id INTEGER NOT NULL,
+          enabled_at INTEGER NOT NULL
         ) STRICT;
         PRAGMA application_id = ${applicationId};
         PRAGMA user_version = ${schemaVersion};
@@ -156,7 +163,7 @@ export function getGitHubAppSummary(database: DatabaseSync) {
 
 export function getGitHubAppCredentials(database: DatabaseSync) {
   const row = database.prepare(`
-    SELECT app_id AS appId, ${appSummaryColumns}, private_key AS privateKey, webhook_secret AS webhookSecret
+    SELECT app_id AS appId, owner_id AS ownerId, ${appSummaryColumns}, private_key AS privateKey, webhook_secret AS webhookSecret
     FROM github_app WHERE id = 1
   `).get();
 
@@ -199,15 +206,66 @@ export function consumeGitHubAppRegistration(database: DatabaseSync, stateDigest
 export function saveGitHubApp(database: DatabaseSync, app: z.infer<typeof appCredentials>) {
   const result = database.prepare(`
     INSERT INTO github_app (
-      id, app_id, slug, name, owner_login, owner_type, webhook_url, private_key, webhook_secret
-    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+      id, app_id, slug, name, owner_id, owner_login, owner_type, webhook_url, private_key, webhook_secret
+    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO NOTHING
   `).run(
-    app.appId, app.slug, app.name, app.ownerLogin, app.ownerType,
+    app.appId, app.slug, app.name, app.ownerId, app.ownerLogin, app.ownerType,
     app.webhookUrl, app.privateKey, app.webhookSecret,
   );
 
   return result.changes === 1;
+}
+
+export function endRepositoryAccess(
+  database: DatabaseSync,
+  installationId: number,
+  repositoryIds: number[],
+  removedAt: number,
+) {
+  database.prepare(`
+    DELETE FROM github_repository
+    WHERE installation_id = ? AND enabled_at < ? AND id IN (SELECT value FROM json_each(?))
+  `).run(installationId, removedAt, JSON.stringify(repositoryIds));
+}
+
+export function saveEnabledRepositories(
+  database: DatabaseSync,
+  installationId: number | null,
+  repositoryIds: number[],
+  enabledAt: number,
+) {
+  if (installationId === null) {
+    database.exec("DELETE FROM github_repository");
+
+    return;
+  }
+
+  database.exec("BEGIN");
+
+  try {
+    database.prepare(`
+      DELETE FROM github_repository
+      WHERE installation_id != ? OR id NOT IN (SELECT value FROM json_each(?))
+    `).run(installationId, JSON.stringify(repositoryIds));
+
+    const insert = database.prepare(`
+      INSERT INTO github_repository (id, installation_id, enabled_at) VALUES (?, ?, ?)
+      ON CONFLICT(id) DO NOTHING
+    `);
+
+    for (const id of repositoryIds) {
+      insert.run(id, installationId, enabledAt);
+    }
+
+    database.exec("COMMIT");
+  } catch (error) {
+    if (database.isTransaction) {
+      database.exec("ROLLBACK");
+    }
+
+    throw error;
+  }
 }
 
 function prepareDatabaseFile(path: string) {
@@ -269,8 +327,9 @@ function validateDatabase(database: DatabaseSync) {
   `).get();
 
   database.prepare(`
-    SELECT id, app_id, slug, name, owner_login, owner_type, webhook_url, private_key, webhook_secret
+    SELECT id, app_id, slug, name, owner_id, owner_login, owner_type, webhook_url, private_key, webhook_secret
     FROM github_app
     LIMIT 1
   `).get();
+  database.prepare("SELECT id, installation_id, enabled_at FROM github_repository LIMIT 1").get();
 }
