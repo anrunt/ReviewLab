@@ -66,6 +66,37 @@ untouched and defer them to the final report. Run one review round.
 Run `pnpm check` on the combined result. It includes `pnpm test`, so skip
 a second full run. Isolate failures and recheck any corrected integration.
 
+### Browser verification
+
+After `pnpm check` passes, the lead verifies the approved user flows in
+T3 Code's built-in browser. Skip this step for changes with no visible
+effect in the browser.
+
+Reuse a local server running the integrated changes or start one with
+`pnpm dev:app`. Call `preview_status` first, then `preview_open` if needed.
+
+Actively explore unexpected user behavior beyond the happy path.
+Try unusual inputs, boundary values, special characters, rapid
+interactions, keyboard shortcuts, interrupted flows and unexpected
+navigation sequences where relevant.
+
+Create, modify and delete disposable test data autonomously
+within the approved test environment.
+
+Protect existing user data. Ask before irreversible changes
+to real data or unapproved actions affecting external systems.
+
+- Exercise happy paths, relevant edge cases and error states through the UI.
+- Check related flows for regressions.
+- For UI changes, inspect the layout at desktop and mobile widths.
+
+Fix in-scope failures. After code changes, rerun `pnpm check` and repeat
+the affected browser checks. Report expected and observed results for
+each scenario. Mark unavailable checks as unverified, explain why and
+keep tickets with unverified acceptance criteria open.
+
+Close only tabs you opened and stop only servers you started for verification.
+
 ## 3. Record and repeat
 
 After integration passes, update each verified ticket if authorized.
