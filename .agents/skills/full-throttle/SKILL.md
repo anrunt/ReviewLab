@@ -44,11 +44,13 @@ Explain what will change and why. Use `$verify` to identify existing tests,
 reproduction steps and expected evidence. Leave test runs for execution.
 For browser-visible changes, plan to test the affected user flows in
 T3 Code's built-in browser. List each flow and its expected outcome.
-Show parallel groups, conflict resolutions and PR assignments.
+Show parallel groups, conflict resolutions, PR assignments and any
+per-PR T3 walkthrough threads to open after PR creation.
 
 List granted and missing permissions for edits, tracker updates, delegation,
-writing tests, commits, pushes, opening PRs and merging. Writing tests and
-committing require explicit user requests. Preserve prior grants.
+writing tests, commits, pushes, opening PRs, launching walkthrough threads
+and merging. Writing tests and committing require explicit user requests.
+Preserve prior grants.
 
 For plan-only requests, stop here. Otherwise ask once for approval of the
 proposed actions. Only after approval, follow [execution.md](execution.md)

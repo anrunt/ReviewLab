@@ -1,7 +1,9 @@
 # Interactive implementation walkthrough
 
 Use `$explain` on the final integrated implementation, including
-reviewed simplifications and committed changes.
+reviewed simplifications and committed changes. When started for a PR
+thread, scope the walkthrough to that PR's diff and tickets (noting
+stacked prerequisites if any).
 
 ## 1. Plan the stages
 

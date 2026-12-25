@@ -110,13 +110,33 @@ work in scope. Skip completed work even if tracker edits were withheld.
 Stop when no approved work can progress. Resolve routine issues locally.
 Escalate only unresolved decisions, scope changes or missing permissions.
 
-Report completed tickets, verified behavior and evidence, commits and PRs,
-failures, blockers, decisions and newly available work.
+Report completed tickets, verified behavior and evidence, commits, PRs,
+launched walkthrough thread links, failures, blockers, decisions and newly
+available work.
 Summarize applied simplifications. For each unresolved suggestion, name
 the reviewer model, explain the trade-off, recommend an option and ask
 the user for a decision.
 
 ## 4. Walk through the implementation
 
-After the final report, start [walkthrough.md](walkthrough.md)
-in the lead thread unless no code changed or the user opts out.
+Skip this step if no code changed or the user opts out.
+
+When PRs were opened and launching threads is authorized, open one new
+top-level T3 thread per PR via `t3_thread_launch` (combining all tickets
+that share a PR into one thread) before the final report:
+
+- Bind each thread to its PR branch in an isolated worktree via
+  `workspaceStrategy` (`existing_worktree` or `worktree`) so the user can
+  inspect and edit that PR without branch conflicts.
+- Attach the PR to the new thread with `link_pull_request` using its
+  returned `threadId` and PR URL.
+- Send a self-contained initial `message` instructing the thread to follow
+  [walkthrough.md](walkthrough.md) (roadmap and stage 1 only, then wait).
+  Include the PR URL, base and head branches, covered tickets, key decisions,
+  simplification review outcomes, automated/browser verification results,
+  mocks and verification gaps.
+- Include each launched thread's verbatim `link` and PR URL in the lead's
+  final report instead of running the walkthrough in the lead thread.
+
+When no PRs were opened, run [walkthrough.md](walkthrough.md) directly
+in the lead thread after the final report.
