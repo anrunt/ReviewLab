@@ -1,9 +1,30 @@
 import { chmodSync, closeSync, fchmodSync, mkdirSync, openSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
 import { saveAdminSession } from "./admin-session.js";
 
 const applicationId = 0x524C4142;
+
+const schemaVersion = 3;
+
+const appSummaryColumns = `
+  slug, name, owner_login AS ownerLogin, owner_type AS ownerType, webhook_url AS webhookUrl
+`;
+
+const appSummary = z.object({
+  slug: z.string().min(1),
+  name: z.string().min(1),
+  ownerLogin: z.string().min(1),
+  ownerType: z.enum(["User", "Organization"]),
+  webhookUrl: z.url(),
+});
+
+const appCredentials = appSummary.extend({
+  appId: z.number().int().positive(),
+  privateKey: z.string().min(1),
+  webhookSecret: z.string().min(1),
+});
 
 export function openDatabase(dataDir: string) {
   const path = join(dataDir, "server.sqlite");
@@ -36,8 +57,32 @@ export function openDatabase(dataDir: string) {
           token_digest TEXT PRIMARY KEY,
           expires_at INTEGER NOT NULL
         ) STRICT;
+        CREATE TABLE github_app_registration (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          state_digest TEXT NOT NULL UNIQUE,
+          session_token_digest TEXT NOT NULL,
+          account_type TEXT NOT NULL CHECK (account_type IN ('personal', 'organization')),
+          organization TEXT,
+          webhook_url TEXT NOT NULL,
+          expires_at INTEGER NOT NULL,
+          CHECK (
+            (account_type = 'personal' AND organization IS NULL)
+            OR (account_type = 'organization' AND organization IS NOT NULL)
+          )
+        ) STRICT;
+        CREATE TABLE github_app (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          app_id INTEGER NOT NULL,
+          slug TEXT NOT NULL,
+          name TEXT NOT NULL,
+          owner_login TEXT NOT NULL,
+          owner_type TEXT NOT NULL CHECK (owner_type IN ('User', 'Organization')),
+          webhook_url TEXT NOT NULL,
+          private_key TEXT NOT NULL,
+          webhook_secret TEXT NOT NULL
+        ) STRICT;
         PRAGMA application_id = ${applicationId};
-        PRAGMA user_version = 2;
+        PRAGMA user_version = ${schemaVersion};
         COMMIT;
       `);
     } else {
@@ -99,6 +144,72 @@ export function createAdministrator(
   }
 }
 
+export function hasGitHubApp(database: DatabaseSync): boolean {
+  return database.prepare("SELECT id FROM github_app WHERE id = 1").get() !== undefined;
+}
+
+export function getGitHubAppSummary(database: DatabaseSync) {
+  const row = database.prepare(`SELECT ${appSummaryColumns} FROM github_app WHERE id = 1`).get();
+
+  return row && appSummary.parse(row);
+}
+
+export function getGitHubAppCredentials(database: DatabaseSync) {
+  const row = database.prepare(`
+    SELECT app_id AS appId, ${appSummaryColumns}, private_key AS privateKey, webhook_secret AS webhookSecret
+    FROM github_app WHERE id = 1
+  `).get();
+
+  return row && appCredentials.parse(row);
+}
+
+export function saveGitHubAppRegistration(database: DatabaseSync, registration: {
+  stateDigest: string;
+  sessionTokenDigest: string;
+  organization: string | null;
+  webhookUrl: string;
+  expiresAt: number;
+}) {
+  const result = database.prepare(`
+    INSERT OR REPLACE INTO github_app_registration
+      (id, state_digest, session_token_digest, account_type, organization, webhook_url, expires_at)
+    SELECT 1, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM github_app)
+  `).run(
+    registration.stateDigest,
+    registration.sessionTokenDigest,
+    registration.organization ? "organization" : "personal",
+    registration.organization,
+    registration.webhookUrl,
+    registration.expiresAt,
+  );
+
+  return result.changes === 1;
+}
+
+export function consumeGitHubAppRegistration(database: DatabaseSync, stateDigest: string, sessionTokenDigest: string) {
+  const row = database.prepare(`
+    DELETE FROM github_app_registration
+    WHERE id = 1 AND state_digest = ? AND session_token_digest = ? AND expires_at > ?
+    RETURNING organization, webhook_url AS webhookUrl
+  `).get(stateDigest, sessionTokenDigest, Date.now());
+
+  return row && z.object({ organization: z.string().nullable(), webhookUrl: z.url() }).parse(row);
+}
+
+export function saveGitHubApp(database: DatabaseSync, app: z.infer<typeof appCredentials>) {
+  const result = database.prepare(`
+    INSERT INTO github_app (
+      id, app_id, slug, name, owner_login, owner_type, webhook_url, private_key, webhook_secret
+    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO NOTHING
+  `).run(
+    app.appId, app.slug, app.name, app.ownerLogin, app.ownerType,
+    app.webhookUrl, app.privateKey, app.webhookSecret,
+  );
+
+  return result.changes === 1;
+}
+
 function prepareDatabaseFile(path: string) {
   let file: number;
   let created: boolean;
@@ -138,9 +249,9 @@ function protectAuxiliaryFiles(path: string) {
 
 function validateDatabase(database: DatabaseSync) {
   const application = database.prepare("PRAGMA application_id").get();
-  const version = database.prepare("PRAGMA user_version").get();
+  const version = database.prepare("PRAGMA user_version").get()?.user_version;
 
-  if (application?.application_id !== applicationId || version?.user_version !== 2) {
+  if (application?.application_id !== applicationId || version !== schemaVersion) {
     throw new Error("Unrecognized database or unsupported schema version.");
   }
 
@@ -150,4 +261,16 @@ function validateDatabase(database: DatabaseSync) {
 
   database.prepare("SELECT id, password_hash FROM administrator LIMIT 1").get();
   database.prepare("SELECT token_digest, expires_at FROM admin_session LIMIT 1").get();
+
+  database.prepare(`
+    SELECT id, state_digest, session_token_digest, account_type, organization, webhook_url, expires_at
+    FROM github_app_registration
+    LIMIT 1
+  `).get();
+
+  database.prepare(`
+    SELECT id, app_id, slug, name, owner_login, owner_type, webhook_url, private_key, webhook_secret
+    FROM github_app
+    LIMIT 1
+  `).get();
 }
