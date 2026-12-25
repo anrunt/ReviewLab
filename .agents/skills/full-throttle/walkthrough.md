@@ -41,13 +41,18 @@ the trace.
 
 ## 3. Interact and resume
 
-End each stage at a natural breakpoint, preview what comes next and
-wait for the user. Use prediction questions on the current example
-when useful, and answer follow-up questions before advancing.
+End each stage at a natural breakpoint, preview what comes next, ask a
+prediction question on the current example when useful, and wait for
+the user. Answer follow-up questions before advancing.
+
+When a stage has an open question, do not advance to the next stage
+until the user answers it correctly — if an answer is incomplete or
+wrong, explain where reasoning diverges and stay on the current stage,
+unless the user explicitly asks to move on.
 
 Start subsequent stages by restoring the execution context, including
-the current location and relevant state. Respect requests to skip
-questions or combine stages.
+the current location and relevant state. Respect explicit requests to
+skip questions, advance or combine stages.
 
 ## 4. Close
 
