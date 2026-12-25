@@ -1,13 +1,25 @@
+import { hash, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { CredentialSynchronizationError, getAuthStatus, getInstallationId, getModelRuntime } from "@review-lab/reviewer/auth";
 import type { Hono, MiddlewareHandler } from "hono";
+import { z } from "zod";
 import { hasAdminSession, sessionExpiresAt } from "./admin-session.js";
 
 const loginTimeout = 5 * 60_000;
 
+const callbackOrigin = "http://127.0.0.1:1455";
+
+const callbackPath = "/auth/callback";
+
 const loginError = "OpenAI sign-in failed. Check your connection and try again.";
 
 const busyPort = "The callback port 127.0.0.1:1455 is busy. Close other sign-in sessions and try again.";
+
+const invalidCallbackUrl = "Paste the full http://127.0.0.1:1455/auth/callback URL from this sign-in attempt.";
+
+const completeRequestSchema = z.object({
+  callbackUrl: z.string().trim().min(1),
+});
 
 type LoginView =
   | { status: "pending"; phase: "awaiting_browser" | "exchanging"; authorizationUrl?: string }
@@ -22,6 +34,8 @@ interface LoginAttempt {
   controller: AbortController;
   view: LoginView;
   finished: Promise<void>;
+  expectedState?: string;
+  submitManual?: (callbackUrl: string) => void;
 }
 
 export function registerOpenAI(
@@ -29,6 +43,7 @@ export function registerOpenAI(
   database: DatabaseSync,
   requireAdmin: AdminMiddleware,
   requireAdminAction: AdminMiddleware,
+  requireAdminJson: AdminMiddleware,
 ) {
   let attempt: LoginAttempt | undefined;
 
@@ -82,6 +97,41 @@ export function registerOpenAI(
     }
 
     return context.json({ status: "pending", authorizationUrl });
+  });
+
+  app.post("/api/openai/login/complete", requireAdminJson, async context => {
+    await discardExpiredLogin();
+
+    if (attempt?.view.status !== "pending") {
+      return context.json({ error: "No OpenAI sign-in is waiting for a callback URL." }, 409);
+    }
+
+    if (attempt.owner !== context.var.adminToken) {
+      return context.json({ error: "This OpenAI sign-in belongs to another session." }, 403);
+    }
+
+    if (attempt.view.phase !== "awaiting_browser" || !attempt.submitManual || !attempt.expectedState) {
+      return context.json({ error: "OpenAI sign-in is already completing." }, 409);
+    }
+
+    const body = await context.req.json().catch(() => null);
+    const parsed = completeRequestSchema.safeParse(body);
+
+    if (!parsed.success) {
+      return context.json({ error: invalidCallbackUrl }, 400);
+    }
+
+    const callbackUrl = validateManualCallbackUrl(parsed.data.callbackUrl, attempt.expectedState);
+
+    if (!callbackUrl) {
+      return context.json({ error: invalidCallbackUrl }, 400);
+    }
+
+    const submit = attempt.submitManual;
+    attempt.submitManual = undefined;
+    submit(callbackUrl);
+
+    return context.body(null, 204);
   });
 
   app.post("/api/openai/login/cancel", requireAdminAction, async context => {
@@ -138,8 +188,19 @@ async function runLogin(database: DatabaseSync, login: LoginAttempt, timeout: nu
         const signal = prompt.signal ?? controller.signal;
         signal.throwIfAborted();
 
-        return new Promise<string>((_, reject) => {
-          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        return new Promise<string>((resolve, reject) => {
+          const onAbort = () => {
+            login.submitManual = undefined;
+            reject(signal.reason);
+          };
+
+          login.submitManual = callbackUrl => {
+            login.submitManual = undefined;
+            signal.removeEventListener("abort", onAbort);
+            resolve(callbackUrl);
+          };
+
+          signal.addEventListener("abort", onAbort, { once: true });
         });
       },
       notify(event) {
@@ -150,15 +211,20 @@ async function runLogin(database: DatabaseSync, login: LoginAttempt, timeout: nu
         }
 
         if (event.type === "auth_url") {
-          if (URL.parse(event.url)?.origin !== "https://auth.openai.com") {
+          const parsedUrl = URL.parse(event.url);
+          const expectedState = parsedUrl?.searchParams.get("state") ?? undefined;
+
+          if (parsedUrl?.origin !== "https://auth.openai.com" || !expectedState) {
             controller.abort("invalid_url");
 
             return;
           }
 
+          login.expectedState = expectedState;
           login.view = { status: "pending", phase: "awaiting_browser", authorizationUrl: event.url };
           ready(event.url);
         } else if (event.type === "progress") {
+          login.submitManual = undefined;
           login.view = { status: "pending", phase: "exchanging" };
         }
       },
@@ -169,7 +235,7 @@ async function runLogin(database: DatabaseSync, login: LoginAttempt, timeout: nu
     if (error instanceof CredentialSynchronizationError) {
       login.view = {
         status: "failed",
-        error: "OpenAI credentials were saved, but runtime synchronization could not be confirmed.",
+        error: "OpenAI credentials were saved, so the new account is now connected, but sign-in did not finish cleanly.",
       };
     } else if (controller.signal.reason === "timeout") {
       login.view = { status: "failed", error: "OpenAI sign-in timed out. Please try again." };
@@ -181,6 +247,38 @@ async function runLogin(database: DatabaseSync, login: LoginAttempt, timeout: nu
       login.view = { status: "failed", error: loginError };
     }
   } finally {
+    login.submitManual = undefined;
     clearTimeout(timer);
   }
+}
+
+function validateManualCallbackUrl(rawUrl: string, expectedState: string) {
+  const parsed = URL.parse(rawUrl);
+
+  if (!parsed || parsed.origin !== callbackOrigin || parsed.pathname !== callbackPath) {
+    return undefined;
+  }
+
+  const state = parsed.searchParams.get("state");
+
+  if (!state || !sameSecret(state, expectedState)) {
+    return undefined;
+  }
+
+  if (parsed.searchParams.has("error")) {
+    return rawUrl;
+  }
+
+  const code = parsed.searchParams.get("code")?.trim();
+  const clientId = parsed.searchParams.get("client_id")?.trim();
+
+  if (!code || !clientId) {
+    return undefined;
+  }
+
+  return rawUrl;
+}
+
+function sameSecret(left: string, right: string) {
+  return timingSafeEqual(hash("sha256", left, "buffer"), hash("sha256", right, "buffer"));
 }

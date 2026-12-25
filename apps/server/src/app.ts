@@ -4,7 +4,7 @@ import { Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { every } from "hono/combine";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
-import { createMiddleware } from "hono/factory";
+import { defineMiddleware } from "hono/handler";
 import { secureHeaders } from "hono/secure-headers";
 import { z } from "zod";
 import {
@@ -159,7 +159,8 @@ export function createApp(database: DatabaseSync, publicUrl: URL, setup: Setup, 
   };
 
   const requireAdminAction: typeof requireAdmin = every(requirePanelJson(publicUrl), requireAdmin, limitBody(1024), checkBody);
-  const cancelOpenAI = registerOpenAI(app, database, requireAdmin, requireAdminAction);
+  const requireAdminJson: typeof requireAdmin = every(requirePanelJson(publicUrl), requireAdmin, limitBody(8 * 1024));
+  const cancelOpenAI = registerOpenAI(app, database, requireAdmin, requireAdminAction, requireAdminJson);
 
   app.post("/api/logout", requireAdminAction, async (context) => {
     revokeAdminSession(database, context.var.adminToken);
@@ -182,7 +183,7 @@ export function createApp(database: DatabaseSync, publicUrl: URL, setup: Setup, 
 }
 
 function requireAdminSession(database: DatabaseSync) {
-  return createMiddleware<{ Variables: { adminToken: string } }>(async (context, next) => {
+  return defineMiddleware<{ Variables: { adminToken: string } }>(async (context, next) => {
     const token = getCookie(context, "admin_session");
 
     if (!token || !hasAdminSession(database, token)) {

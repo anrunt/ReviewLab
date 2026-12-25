@@ -1,6 +1,8 @@
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { z } from "zod";
+
+const sshTunnelCommand = "ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:1455:127.0.0.1:1455 <user>@<vps-host>";
 
 const loginViewSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("idle") }),
@@ -32,13 +34,14 @@ type OpenAIStatus = z.infer<typeof openAIStatusSchema>;
 
 type PanelError = {
   message: string;
-  unconfirmedAt?: OpenAIStatus["login"]["status"];
+  unconfirmedLogin?: string;
 };
 
 export function OpenAISection() {
   const navigate = useNavigate();
   const [status, setStatus] = useState<OpenAIStatus | null>(null);
-  const [action, setAction] = useState<"start" | "cancel" | null>(null);
+  const [action, setAction] = useState<"start" | "cancel" | "complete" | null>(null);
+  const [callbackUrl, setCallbackUrl] = useState("");
   const [error, setError] = useState<PanelError | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -71,16 +74,20 @@ export function OpenAISection() {
       }
 
       setStatus(result.status);
-      const loginStatus = result.status.login.status;
+      const currentLogin = JSON.stringify(result.status.login);
       setError(previous => {
-        if (previous?.unconfirmedAt && loginStatus !== "idle" && loginStatus !== previous.unconfirmedAt) {
+        if (previous?.unconfirmedLogin && currentLogin !== previous.unconfirmedLogin) {
           return null;
         }
 
         return previous;
       });
 
-      if (loginStatus === "pending") {
+      if (result.status.login.status !== "pending" || result.status.login.phase !== "awaiting_browser") {
+        setCallbackUrl("");
+      }
+
+      if (result.status.login.status === "pending") {
         timer = window.setTimeout(load, 1500);
       }
     }
@@ -96,6 +103,7 @@ export function OpenAISection() {
   async function changeLogin(operation: "start" | "cancel") {
     setAction(operation);
     setError(null);
+    setCallbackUrl("");
 
     try {
       const response = await fetch(`/api/openai/login/${operation}`, {
@@ -128,7 +136,50 @@ export function OpenAISection() {
     } catch {
       setError({
         message: "Couldn’t confirm the sign-in request. Check the connection status and try again.",
-        unconfirmedAt: status?.login.status,
+        unconfirmedLogin: status ? JSON.stringify(status.login) : undefined,
+      });
+    } finally {
+      setAction(null);
+      setReloadKey(value => value + 1);
+    }
+  }
+
+  async function completeLogin(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const submitted = callbackUrl.trim();
+
+    if (!submitted) {
+      setError({ message: "Paste the full http://127.0.0.1:1455/auth/callback URL from this sign-in attempt." });
+
+      return;
+    }
+
+    setAction("complete");
+    setError(null);
+    setCallbackUrl("");
+
+    try {
+      const response = await fetch("/api/openai/login/complete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ callbackUrl: submitted }),
+        signal: AbortSignal.timeout(10000),
+      });
+
+      if (response.status === 401) {
+        await navigate({ to: "/login", replace: true });
+
+        return;
+      }
+
+      if (!response.ok) {
+        const payload = errorResponseSchema.safeParse(await response.json().catch(() => null));
+        setError({ message: payload.success ? payload.data.error : "Couldn’t submit the callback URL. Please try again." });
+      }
+    } catch {
+      setError({
+        message: "Couldn’t confirm the callback URL submission. Check the connection status and try again.",
+        unconfirmedLogin: status ? JSON.stringify(status.login) : undefined,
       });
     } finally {
       setAction(null);
@@ -222,6 +273,54 @@ export function OpenAISection() {
               {action === "cancel" ? "Cancelling…" : "Cancel"}
             </button>
           </div>
+
+          {login.phase === "awaiting_browser" && (
+            <div className="mt-4 border-t border-indigo-200/80 pt-4">
+              <p className="text-xs leading-5 text-slate-700">
+                On a remote server, your browser will show a connection error on{" "}
+                <code className="rounded bg-white/80 px-1 py-0.5 font-mono text-[11px] text-slate-900">127.0.0.1:1455</code>{" "}
+                after you approve access in ChatGPT. Copy the full URL from the address bar and paste it below.
+              </p>
+
+              <form onSubmit={completeLogin} className="mt-3 space-y-2.5">
+                <label htmlFor="openai-callback-url" className="block text-xs font-semibold text-slate-800">
+                  Callback URL
+                </label>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <input
+                    id="openai-callback-url"
+                    type="password"
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={action !== null}
+                    value={callbackUrl}
+                    onChange={event => setCallbackUrl(event.target.value)}
+                    placeholder="http://127.0.0.1:1455/auth/callback?..."
+                    className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none disabled:bg-slate-100"
+                  />
+                  <button
+                    type="submit"
+                    disabled={action !== null || callbackUrl.trim().length === 0}
+                    className="cursor-pointer rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-semibold text-white hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {action === "complete" ? "Completing…" : "Complete sign-in"}
+                  </button>
+                </div>
+              </form>
+
+              <details className="mt-3 text-xs text-slate-700">
+                <summary className="cursor-pointer font-medium text-indigo-900 hover:underline">
+                  Optional: automatic redirect with a one-time SSH tunnel
+                </summary>
+                <p className="mt-2 leading-5">
+                  Run this on your computer before approving in ChatGPT to forward the callback automatically, then stop it once connected:
+                </p>
+                <pre className="mt-1.5 overflow-x-auto rounded-lg bg-slate-900 p-2.5 font-mono text-[11px] text-slate-100">
+                  <code>{sshTunnelCommand}</code>
+                </pre>
+              </details>
+            </div>
+          )}
         </div>
       )}
 
