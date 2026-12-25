@@ -40,7 +40,7 @@ export function openDatabase(dataDir: string) {
 
     created = prepareDatabaseFile(path);
     protectAuxiliaryFiles(path);
-    database = new DatabaseSync(path);
+    database = new DatabaseSync(path, { timeout: 1000 });
   } catch (cause) {
     throw new Error("Cannot open the Review Lab database. Check DATA_DIR (0700) and file permissions.", { cause });
   }

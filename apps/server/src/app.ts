@@ -12,13 +12,13 @@ import {
   createAdminSession,
   hasAdminSession,
   revokeAdminSession,
-  saveAdminSession,
+  saveLoginSession,
 } from "./admin-session.js";
 import { createAdministrator, getAdministratorPasswordHash, hasAdministrator } from "./database.js";
 import { registerGitHubApp } from "./github-app.js";
 import { LoginAttempts } from "./login-attempts.js";
 import { registerOpenAI } from "./openai.js";
-import { hashPassword } from "./password.js";
+import { hashPassword, passwordBodyLimit, passwordValidationError } from "./password.js";
 import { type Setup, setupSessionSeconds } from "./setup.js";
 
 export function createApp(
@@ -88,7 +88,7 @@ export function createApp(
     }
   });
 
-  app.post("/api/setup/password", requirePanelJson(publicUrl), limitBody(64 * 1024), async (context) => {
+  app.post("/api/setup/password", requirePanelJson(publicUrl), limitBody(passwordBodyLimit), async (context) => {
     const token = getCookie(context, "setup_session");
 
     if (hasAdministrator(database) || !setup.hasSession(token)) {
@@ -98,12 +98,14 @@ export function createApp(
     const body = await context.req.json().catch(() => null);
     const input = z.object({ password: z.string(), confirmPassword: z.string() }).safeParse(body);
 
-    if (!input.success || Array.from(input.data.password).length < 15) {
+    if (!input.success) {
       return context.json({ error: "Use at least 15 characters." }, 400);
     }
 
-    if (input.data.password !== input.data.confirmPassword) {
-      return context.json({ error: "Passwords do not match." }, 400);
+    const error = passwordValidationError(input.data.password, input.data.confirmPassword);
+
+    if (error) {
+      return context.json({ error }, 400);
     }
 
     const passwordHash = await hashPassword(input.data.password);
@@ -120,7 +122,7 @@ export function createApp(
     return context.body(null, 204);
   });
 
-  app.post("/api/login", requirePanelJson(publicUrl), limitBody(64 * 1024), async (context) => {
+  app.post("/api/login", requirePanelJson(publicUrl), limitBody(passwordBodyLimit), async (context) => {
     const body = await context.req.json().catch(() => null);
     const input = z.object({ password: z.string().min(1) }).safeParse(body);
 
@@ -147,7 +149,11 @@ export function createApp(
     }
 
     const session = createAdminSession();
-    saveAdminSession(database, session);
+
+    if (!saveLoginSession(database, session, passwordHash)) {
+      return context.json({ error: "Incorrect password." }, 401);
+    }
+
     setCookie(context, "admin_session", session.token, adminCookieOptions);
 
     return context.body(null, 204);

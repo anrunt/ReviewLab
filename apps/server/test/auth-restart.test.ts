@@ -7,6 +7,9 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { text } from "node:stream/consumers";
 import { test } from "node:test";
+import { openDatabase } from "../src/database.js";
+import { hashPassword } from "../src/password.js";
+import { resetPassword } from "../src/reset-password.js";
 import { authClient, dataDirectory, password, sessionCookie } from "./auth.js";
 
 test("auth:restart", async () => {
@@ -35,6 +38,33 @@ test("auth:restart", async () => {
     assert.equal((await app.setPassword(oldSession)).status, 403);
     assert.equal((await app.post("/api/logout", {}, admin)).status, 204);
     assert.equal((await app.post("/api/login", { password })).status, 204);
+  });
+});
+
+test("auth:reset-after-login", async () => {
+  using data = dataDirectory();
+  const replacement = "replacement administrator password";
+  const hash = await hashPassword(replacement);
+
+  await withServer(data.path, async app => {
+    using database = openDatabase(data.path);
+    assert.equal(resetPassword(database, hash), false);
+    const first = await app.configure();
+    const second = sessionCookie(await app.post("/api/login", { password }), "admin_session");
+    assert.equal((await app.status(second)).authenticated, true);
+
+    assert.equal(resetPassword(database, hash), true);
+    assert.equal((await app.status(first)).authenticated, false);
+    assert.equal((await app.status(second)).authenticated, false);
+    assert.equal((await app.post("/api/login", { password })).status, 401);
+    assert.equal((await app.post("/api/login", { password: replacement })).status, 204);
+  });
+
+  await withServer(data.path, async app => {
+    assert.equal((await app.status()).configured, true);
+    assert.equal(existsSync(join(data.path, "setup-code")), false);
+    assert.equal((await app.post("/api/login", { password })).status, 401);
+    assert.equal((await app.post("/api/login", { password: replacement })).status, 204);
   });
 });
 
