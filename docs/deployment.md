@@ -81,6 +81,28 @@ docker compose restart server && docker compose logs server
 
 Once setup completes, `/data/setup-code` is deleted and initial setup is permanently closed for that volume.
 
+## Connecting OpenAI on a remote VPS
+
+OpenAI Sign in with ChatGPT always redirects the browser to `http://127.0.0.1:1455/auth/callback`. Keep port `1455` bound strictly to `127.0.0.1` on the Docker host (`127.0.0.1:1455:1455`) and never expose it through your reverse proxy or firewall.
+
+### Default: paste the callback URL in the HTTPS panel
+
+1. Sign in to the Review Lab panel over HTTPS and click **Connect OpenAI**.
+2. Complete authorization in the ChatGPT tab.
+3. Because the server runs on a remote host, your browser will show a connection error on `http://127.0.0.1:1455/auth/callback?...`. This is expected.
+4. Copy the full URL from the browser address bar, paste it into the masked **Callback URL** field in the panel, and click **Complete sign-in**.
+5. Review Lab exchanges the authorization code on the server, stores the OAuth tokens in `/data/auth.json` (`0600`), and refreshes them automatically without your computer afterward.
+
+### Optional: automatic redirect with a one-time SSH tunnel
+
+If you prefer not to copy the callback URL, open a temporary local port forward from your computer to the VPS before approving access in ChatGPT:
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:1455:127.0.0.1:1455 <user>@<vps-host>
+```
+
+Approve access in ChatGPT so the redirect reaches Review Lab through the tunnel, confirm **Connected** in the panel, and close the SSH command (`Ctrl+C`).
+
 ## Verifying persistence across container recreation
 
 After completing initial setup:

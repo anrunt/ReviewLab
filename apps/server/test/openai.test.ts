@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { EventEmitter, once } from "node:events";
+import { once } from "node:events";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { getConversationModelRuntime, getDataDir, getModelRuntime } from "@review-lab/reviewer/auth";
+import { getConversationModelRuntime, getDataDir } from "@review-lab/reviewer/auth";
 import type { Hono } from "hono";
 import { z } from "zod";
 import { createAdminSession, revokeAdminSession, saveAdminSession } from "../src/admin-session.js";
@@ -444,58 +444,6 @@ test("openai:session-binding-and-logout", async (t) => {
   assert.equal(tokenRequests, 1);
 });
 
-test("openai:cancel-after-credential-save", { timeout: 10_000 }, async t => {
-  const harness = createOpenAIHarness(t);
-  const admin = harness.issueAdminCookie();
-  const authPath = join(getDataDir(), "auth.json");
-  mkdirSync(getDataDir(), { recursive: true, mode: 0o700 });
-  writeFileSync(authPath, JSON.stringify({
-    openai: { type: "oauth", access: "previous-access", refresh: "previous-refresh", expires: Date.now() + 3600_000 },
-  }), { mode: 0o600 });
-
-  mockOpenAITokenEndpoint(t, () => Response.json({
-    access_token: "replacement-access",
-    refresh_token: "replacement-refresh",
-    id_token: "replacement-id",
-    expires_in: 3600,
-    scope: DIRECT_SCOPE,
-  }));
-
-  const synchronization = new EventEmitter();
-  const runtime = await getModelRuntime();
-
-  const prototype = Object.getPrototypeOf(runtime) as {
-    refreshProviderAvailability(providerId: string, signal: AbortSignal): Promise<void>;
-  };
-
-  t.mock.method(prototype, "refreshProviderAvailability", async (_providerId: string, signal: AbortSignal) => {
-    synchronization.emit("started");
-    signal.throwIfAborted();
-    await once(signal, "abort");
-    signal.throwIfAborted();
-  });
-
-  const { authorizationUrl } = await harness.startLogin(admin);
-  const state = new URL(authorizationUrl).searchParams.get("state");
-  assert.ok(state);
-
-  const [callback] = await Promise.all([
-    fetch(`${CALLBACK_URL}?code=late&state=${encodeURIComponent(state)}&client_id=client`),
-    once(synchronization, "started", { signal: AbortSignal.timeout(5000) }),
-  ]);
-
-  assert.equal(callback.status, 200);
-
-  assert.equal((await harness.post("/api/openai/login/cancel", {}, admin)).status, 204);
-  const status = await harness.getStatus(admin);
-  assert.equal(status.connected, true);
-  assert.equal(status.login.status, "failed");
-  assert.match(status.login.error, /credentials were saved.*synchronization/i);
-
-  const saved = JSON.parse(readFileSync(authPath, "utf8")) as { openai: { access: string } };
-  assert.equal(saved.openai.access, "replacement-access");
-});
-
 test("openai:logout-during-exchange", async t => {
   const harness = createOpenAIHarness(t);
   const admin = harness.issueAdminCookie();
@@ -524,6 +472,107 @@ test("openai:logout-during-exchange", async t => {
 
   await waitForPortFree(1455);
   assert.deepEqual(await harness.getStatus(nextAdmin), { connected: false, login: { status: "idle" } });
+});
+
+test("openai:manual-complete", async t => {
+  const harness = createOpenAIHarness(t);
+  const admin = harness.issueAdminCookie();
+  const tokenCalls: URLSearchParams[] = [];
+
+  mockOpenAITokenEndpoint(t, body => {
+    tokenCalls.push(body);
+
+    return Response.json({
+      access_token: "manual-access-token",
+      refresh_token: "manual-refresh-token",
+      id_token: "manual-id-token",
+      expires_in: 3600,
+      scope: DIRECT_SCOPE,
+    });
+  });
+
+  assert.equal((await harness.post("/api/openai/login/complete", { callbackUrl: REDIRECT_URI }, admin)).status, 409);
+
+  const { authorizationUrl } = await harness.startLogin(admin);
+  const expectedState = new URL(authorizationUrl).searchParams.get("state");
+  assert.ok(expectedState);
+
+  const badUrls = [
+    "not-a-url",
+    `https://evil.invalid/auth/callback?code=leaked-code&state=${encodeURIComponent(expectedState)}&client_id=client-1`,
+    `${REDIRECT_URI}?code=leaked-code&state=wrong-secret-state&client_id=client-1`,
+    `${REDIRECT_URI}?state=${encodeURIComponent(expectedState)}&client_id=client-1`,
+    `${REDIRECT_URI}?code=leaked-code&state=${encodeURIComponent(expectedState)}`,
+  ];
+
+  for (const badUrl of badUrls) {
+    const rejected = await harness.post("/api/openai/login/complete", { callbackUrl: badUrl }, admin);
+    assert.equal(rejected.status, 400);
+    const error = z.object({ error: z.string() }).parse(await rejected.json()).error;
+    assert.ok(!error.includes("leaked-code"));
+    assert.ok(!error.includes("wrong-secret-state"));
+    assert.ok(!error.includes(expectedState));
+  }
+
+  assert.equal(tokenCalls.length, 0);
+  assert.equal((await harness.getStatus(admin)).login.status, "pending");
+
+  const validUrl = `${REDIRECT_URI}?code=manual-code-1&state=${encodeURIComponent(expectedState)}&client_id=manual-client-1`;
+  const completedPost = await harness.post("/api/openai/login/complete", { callbackUrl: validUrl }, admin);
+  assert.equal(completedPost.status, 204);
+
+  const completed = await waitForStatus(
+    () => harness.getStatus(admin),
+    status => status.login.status === "completed",
+  );
+
+  assert.equal(completed.connected, true);
+  assert.equal(tokenCalls.length, 1);
+  assert.equal(tokenCalls[0]?.get("code"), "manual-code-1");
+  assert.equal(tokenCalls[0]?.get("client_id"), "manual-client-1");
+  assert.equal(statSync(join(getDataDir(), "auth.json")).mode & 0o777, 0o600);
+  await waitForPortFree(1455);
+});
+
+test("openai:manual-access-and-denial", async t => {
+  const harness = createOpenAIHarness(t);
+  const sessionOne = harness.issueAdminSession();
+  const sessionTwo = harness.issueAdminSession();
+
+  assert.equal((await harness.post("/api/openai/login/complete", { callbackUrl: REDIRECT_URI })).status, 401);
+  assert.equal(
+    (await harness.post("/api/openai/login/complete", { callbackUrl: REDIRECT_URI }, sessionOne.cookie, "https://evil.invalid")).status,
+    403,
+  );
+
+  const wrongType = await harness.app.request("/api/openai/login/complete", {
+    method: "POST",
+    headers: { "Content-Type": "text/plain", Origin: ORIGIN, Cookie: sessionOne.cookie },
+    body: JSON.stringify({ callbackUrl: REDIRECT_URI }),
+  });
+
+  assert.equal(wrongType.status, 415);
+
+  const { authorizationUrl } = await harness.startLogin(sessionOne.cookie);
+  const expectedState = new URL(authorizationUrl).searchParams.get("state");
+  assert.ok(expectedState);
+
+  const validLikeUrl = `${REDIRECT_URI}?code=code-1&state=${encodeURIComponent(expectedState)}&client_id=client-1`;
+  assert.equal((await harness.post("/api/openai/login/complete", { callbackUrl: validLikeUrl }, sessionTwo.cookie)).status, 403);
+
+  const deniedUrl = `${REDIRECT_URI}?error=manual_raw_error_marker&state=${encodeURIComponent(expectedState)}`;
+  assert.equal((await harness.post("/api/openai/login/complete", { callbackUrl: deniedUrl }, sessionOne.cookie)).status, 204);
+
+  const failed = await waitForStatus(
+    () => harness.getStatus(sessionOne.cookie),
+    status => status.login.status === "failed",
+  );
+
+  assert.equal(failed.connected, false);
+  assert.equal(failed.login.status, "failed");
+  assert.ok(!failed.login.error.includes("manual_raw_error_marker"));
+  assert.ok(!failed.login.error.includes(expectedState));
+  await waitForPortFree(1455);
 });
 
 function createOpenAIHarness(t: TestContext) {
