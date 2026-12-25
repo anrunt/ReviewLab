@@ -72,6 +72,8 @@ async function main(args: string[]): Promise<number> {
 }
 
 async function runTests(files: string[], pattern: RegExp | undefined) {
+  delete process.env.DATA_DIR;
+
   const tests: AsyncIterable<TestEvent> = run({ files, concurrency: true, testNamePatterns: pattern });
   const reporter = spec();
 

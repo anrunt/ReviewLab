@@ -27,8 +27,8 @@ Serwer zachowuje pracę po restarcie. Po awarii GitHuba ponawia publikację wła
 5. Jako właściciel serwera chcę potwierdzić pierwszą konfigurację jednorazowym kodem dostępnym na serwerze, żeby przypadkowy odwiedzający nie przejął instancji.
 6. Jako administrator chcę ustawić hasło do panelu, żeby wyłącznie uprawniona osoba zmieniała ustawienia i odczytywała raporty.
 7. Jako administrator chcę zresetować zapomniane hasło z hosta Dockera i unieważnić stare sesje, żeby odzyskać dostęp bez ponownej instalacji.
-8. Jako administrator chcę uruchomić na swoim komputerze jedno polecenie i zalogować się przez przeglądarkę do ChatGPT, żeby połączyć OpenAI z VPS-em bez kopiowania adresu przekierowania.
-9. Jako administrator chcę, żeby po zakończeniu lub przerwaniu logowania tunel SSH został zamknięty, żeby połączenie z VPS-em trwało tylko przez czas potrzebny do autoryzacji.
+8. Jako administrator chcę połączyć konto OpenAI z instancją na VPS-ie bezpośrednio w panelu przeglądarki, żeby nie instalować na swoim komputerze dodatkowych narzędzi ani nie kopiować plików z tokenami.
+9. Jako administrator chcę mieć opcjonalną możliwość użycia prostego tunelu SSH (`ssh -L`), żeby na życzenie przekierować powrót OAuth automatycznie bez ręcznego wklejania adresu.
 10. Jako administrator chcę sprawdzić w panelu stan połączenia z OpenAI i w razie potrzeby zalogować się ponownie, żeby usługa mogła działać bez mojego komputera.
 
 ### Instalacja GitHub App i zakres review
@@ -117,7 +117,7 @@ Hono generuje strony HTML do pierwszej konfiguracji i późniejszego zarządzani
 
 1. Przy pierwszym uruchomieniu serwer generuje krótkotrwały, jednorazowy kod konfiguracyjny. Osoba z dostępem do serwera odczytuje go na serwerze i wpisuje w przeglądarce. Znajomość publicznego adresu instancji nie wystarcza do przejęcia konfiguracji.
 2. Po potwierdzeniu kodu administrator ustawia hasło do panelu. Kolejne logowania do panelu wymagają tego hasła. Restart skonfigurowanej instancji nie otwiera ponownie pierwszej konfiguracji.
-3. Administrator podłącza konto OpenAI przez OAuth zgodnie z ADR-0002. Pozostajemy przy integracji `openai` z logowaniem przez ChatGPT. Wykluczamy kopiowanie adresu przekierowania i wyciąganie z niego parametrów. Nie używamy kluczy API.
+3. Administrator podłącza konto OpenAI przez OAuth zgodnie z ADR-0002. Pozostajemy przy integracji `openai` z logowaniem przez ChatGPT. Na zdalnym VPS-ie administrator kończy logowanie przez wklejenie pełnego adresu powrotnego w panelu HTTPS (bez ręcznego wyciągania parametrów i bez kopiowania plików z tokenami) albo opcjonalnie przez tymczasowy tunel SSH na lokalny port powrotny. Nie używamy kluczy API.
 4. Administrator rejestruje i instaluje GitHub App zgodnie z opisem integracji. Logowanie do panelu, autoryzacja OpenAI i rejestracja GitHub App służą do niezależnych operacji.
 
 Po konfiguracji administrator może sprawdzić stan połączenia z OpenAI, ponownie się uwierzytelnić, sprawdzić stan instalacji GitHub App, zobaczyć listę włączonych repozytoriów i przejść do ustawień instalacji na GitHubie.
@@ -132,9 +132,9 @@ Sekcja „Failed publications” pokazuje administratorowi nieudane publikacje p
 
 #### Logowanie do OpenAI na VPS-ie
 
-Docker działa na VPS-ie. Na komputerze z przeglądarką administrator uruchamia jedną komendę przez `npx`. Lokalne narzędzie korzysta z systemowego klienta SSH, sprawdza dostępność portu, otwiera tymczasowy tunel do serwera i prowadzi użytkownika do logowania w przeglądarce. Przekazuje połączenie z [lokalnego adresu powrotnego OpenAI](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) do aplikacji w kontenerze. Port powrotny na hoście Dockera jest dostępny wyłącznie lokalnie.
+Docker działa na VPS-ie, a OpenAI w trybie otwartego logowania ChatGPT wymaga [lokalnego adresu powrotnego](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) `http://127.0.0.1:1455/auth/callback`. Domyślną ścieżką na VPS-ie jest wklejenie pełnego adresu powrotnego bezpośrednio w panelu HTTPS: panel otwiera logowanie ChatGPT, uprzedza o oczekiwanym błędzie połączenia z `127.0.0.1:1455` na komputerze administratora i udostępnia zamaskowane pole do wklejenia adresu z paska przeglądarki. Serwer weryfikuje sesję administratora, format adresu oraz `state` przed przekazaniem go do `pi-ai`, dzięki czemu błędny link nie przerywa próby logowania, a dane tajne (`code_verifier`, tokeny) nigdy nie opuszczają serwera.
 
-Narzędzie zamyka tunel po zakończeniu logowania, anulowaniu, błędzie lub przekroczeniu czasu. Serwer odświeża tokeny samodzielnie. Po udanej konfiguracji komputer administratora nie jest potrzebny do wykonywania review.
+Opcjonalnie administrator, który woli automatyczne przekierowanie bez wklejania, może na czas logowania uruchomić na swoim komputerze jednorazową komendę systemowego SSH (`ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:1455:127.0.0.1:1455 <user>@<vps-host>`), a po zakończeniu zamknąć tunel. Port powrotny na hoście Dockera pozostaje dostępny wyłącznie lokalnie (`127.0.0.1:1455`). Serwer odświeża tokeny samodzielnie i po konfiguracji komputer administratora nie jest potrzebny do wykonywania review.
 
 #### Odzyskiwanie dostępu do panelu
 
@@ -300,7 +300,7 @@ Dobry test opisuje skutek widoczny dla użytkownika lub zewnętrznej usługi. Pr
 
 W repozytorium nie ma obecnie zestawu automatycznych testów aplikacji ani polecenia do ich uruchamiania. Punktem odniesienia są istniejące przebiegi CLI rozpoczynania i wznawiania review oraz opis odzyskiwania pracy w ADR-0001. Porównujemy obserwowalne wyniki CLI po wydzieleniu wspólnego pakietu, w tym odczyt zapisanego raportu bez kolejnego wywołania modelu. Nie zakładamy osobnego zestawu testów dla każdej wewnętrznej funkcji.
 
-Poza HTTP trzeba sprawdzić uruchomienie obu wariantów Docker Compose, zachowanie danych po wymianie kontenera, lokalny reset hasła i logowanie OpenAI z oddzielnego komputera. Próba logowania obejmuje poprawny powrót z przeglądarki do kontenera, zajęty port, anulowanie, błąd SSH, przekroczenie czasu i zamknięcie tunelu. To plan weryfikacji przed wydaniem.
+Poza HTTP trzeba sprawdzić uruchomienie obu wariantów Docker Compose, zachowanie danych po wymianie kontenera, lokalny reset hasła i logowanie OpenAI z oddzielnego komputera. Próba logowania obejmuje dokończenie autoryzacji przez wklejenie poprawnego adresu powrotnego, odrzucenie błędnego adresu lub obcego `state` bez przerwania sesji, anulowanie, przekroczenie czasu oraz opcjonalny powrót przez tunel `ssh -L`. To plan weryfikacji przed wydaniem.
 
 ## Out of Scope
 
@@ -310,11 +310,11 @@ Poza HTTP trzeba sprawdzić uruchomienie obu wariantów Docker Compose, zachowan
 - Dzielenie raportu na wiele komentarzy, automatyczne poprawianie kodu, wysyłanie commitów oraz uruchamianie kodu i testów ocenianego projektu przez agenta.
 - Izolowanie agenta w osobnej maszynie wirtualnej, współdzielony cache snapshotów, wiele procesów obsługujących kolejkę i zewnętrzna usługa kolejki.
 - Pełna historia review w panelu, statystyki zużycia modelu, edytor promptów i porównywanie wyników dla różnych promptów.
-- Inni dostawcy modeli, klucze API i logowanie wymagające ręcznego kopiowania adresu przekierowania OAuth.
+- Inni dostawcy modeli, klucze API i ręczne kopiowanie plików z tokenami.
 
 ## Further Notes
 
 - Dokument opisuje zakres pierwszej wersji serwera. Obecny produkt lokalny udostępnia CLI. Decyzje ADR-0001 i ADR-0002 obowiązują dla silnika review, a ADR-0003, ADR-0004 i ADR-0005 opisują integrację, podział aplikacji i trwałą kolejkę.
-- Do sprawdzenia w działającym wdrożeniu pozostają nazwa pakietu uruchamianego przez `npx` oraz współpraca narzędzia z panelem, SSH i powrotem OAuth do kontenera. Projekt nie zakłada ręcznego kopiowania tokenów jako rozwiązania zastępczego.
+- Projekt nie zakłada osobnej paczki `npx` ani ręcznego kopiowania plików z tokenami. Logowanie na zdalnym VPS-ie odbywa się bezpośrednio przez panel HTTPS (wklejenie adresu powrotnego `manual_code`) z opcjonalnym wsparciem dla standardowej komendy `ssh -L`.
 - Jeżeli serwer nie odebrał [zdarzenia otwarcia PR-a](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries), po restarcie nie ma zlecenia do odzyskania. Planowana w przyszłości komenda ręczna pozwoli objąć takie PR-y review.
 - W organizacji autor PR-a bez hasła administratora zobaczy na GitHubie jedynie opublikowaną tam treść. Przy długim raporcie szczegóły pozostaną dostępne administratorowi. Także po odebraniu dostępu do repozytorium zapisane raporty i rozmowy mogą zawierać prywatny kod.

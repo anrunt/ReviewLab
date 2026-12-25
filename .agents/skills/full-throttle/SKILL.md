@@ -42,6 +42,8 @@ on the working branch. Track merge status separately.
 For each ticket, name the owner, affected files and acceptance criteria.
 Explain what will change and why. Use `$verify` to identify existing tests,
 reproduction steps and expected evidence. Leave test runs for execution.
+For browser-visible changes, plan to test the affected user flows in
+T3 Code's built-in browser. List each flow and its expected outcome.
 Show parallel groups, conflict resolutions and PR assignments.
 
 List granted and missing permissions for edits, tracker updates, delegation,

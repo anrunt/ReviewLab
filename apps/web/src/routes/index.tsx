@@ -2,6 +2,7 @@ import { createFileRoute, redirect, useRouter, useRouterState } from "@tanstack/
 import { useActionState } from "react";
 import { GitHubAppSection } from "../github-app";
 import { loadConfiguredStatus } from "../auth-status";
+import { OpenAISection } from "../openai";
 
 export const Route = createFileRoute("/")({
   beforeLoad: async () => {
@@ -24,7 +25,12 @@ function PanelPage() {
     return <StatusUnavailable />;
   }
 
-  return <AdministratorPanel />;
+  return (
+    <>
+      <AdministratorPanel />
+      <OpenAISection />
+    </>
+  );
 }
 
 function AdministratorPanel() {

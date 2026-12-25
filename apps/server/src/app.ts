@@ -2,8 +2,9 @@ import type { DatabaseSync } from "node:sqlite";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { every } from "hono/combine";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
-import { createMiddleware } from "hono/factory";
+import { defineMiddleware } from "hono/handler";
 import { secureHeaders } from "hono/secure-headers";
 import { z } from "zod";
 import {
@@ -16,6 +17,7 @@ import {
 import { createAdministrator, getAdministratorPasswordHash, hasAdministrator } from "./database.js";
 import { registerGitHubApp } from "./github-app.js";
 import { LoginAttempts } from "./login-attempts.js";
+import { registerOpenAI } from "./openai.js";
 import { hashPassword } from "./password.js";
 import { type Setup, setupSessionSeconds } from "./setup.js";
 
@@ -151,14 +153,25 @@ export function createApp(
     return context.body(null, 204);
   });
 
-  app.post("/api/logout", requirePanelJson(publicUrl), requireAdminSession(database), limitBody(1024), async (context) => {
+  const requireAdmin = requireAdminSession(database);
+
+  const checkBody: MiddlewareHandler = async (context, next) => {
     const body = await context.req.json().catch(() => null);
 
     if (!z.object({}).safeParse(body).success) {
       return context.json({ error: "Expected a JSON object." }, 400);
     }
 
+    await next();
+  };
+
+  const requireAdminAction: typeof requireAdmin = every(requirePanelJson(publicUrl), requireAdmin, limitBody(1024), checkBody);
+  const requireAdminJson: typeof requireAdmin = every(requirePanelJson(publicUrl), requireAdmin, limitBody(8 * 1024));
+  const cancelOpenAI = registerOpenAI(app, database, requireAdmin, requireAdminAction, requireAdminJson);
+
+  app.post("/api/logout", requireAdminAction, async (context) => {
     revokeAdminSession(database, context.var.adminToken);
+    await cancelOpenAI(context.var.adminToken);
     deleteCookie(context, "admin_session", cookieOptions);
 
     return context.body(null, 204);
@@ -179,7 +192,7 @@ export function createApp(
 }
 
 function requireAdminSession(database: DatabaseSync) {
-  return createMiddleware<{ Variables: { adminToken: string } }>(async (context, next) => {
+  return defineMiddleware<{ Variables: { adminToken: string } }>(async (context, next) => {
     const token = getCookie(context, "admin_session");
 
     if (!token || !hasAdminSession(database, token)) {
