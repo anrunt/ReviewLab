@@ -1,0 +1,14 @@
+services:
+  server:
+    image: ghcr.io/anrunt/reviewlab:${REVIEW_LAB_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      PUBLIC_URL: "${PUBLIC_URL:?Set PUBLIC_URL to your public HTTPS origin, e.g. https://review.example.com}"
+    ports:
+      - "127.0.0.1:${REVIEW_LAB_PORT:-3000}:3000"
+      - "127.0.0.1:1455:1455"
+    volumes:
+      - review-lab-data:/data
+
+volumes:
+  review-lab-data:
