@@ -70,7 +70,7 @@ export function authClient(directory: string, request: (path: string, init: Requ
     return sessionCookie(creation, "admin_session");
   }
 
-  return { post, status, setupCode, setPassword, configure };
+  return { directory, post, status, setupCode, setPassword, configure };
 }
 
 export function sessionCookie(response: Response, name: "setup_session" | "admin_session") {

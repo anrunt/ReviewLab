@@ -42,6 +42,9 @@ COPY --from=web-builder /app/apps/web/dist apps/web/dist
 
 RUN mkdir -p /data && chown node:node /data && chmod 0700 /data
 
+RUN printf '%s\n' '#!/bin/sh' 'exec node --import tsx /app/apps/server/src/reset-password.ts' > /usr/local/bin/reset-password \
+  && chmod 0755 /usr/local/bin/reset-password
+
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=3000 \

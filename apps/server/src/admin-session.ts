@@ -18,6 +18,19 @@ export function saveAdminSession(database: DatabaseSync, session: { digest: stri
     .run(session.digest, session.expiresAt);
 }
 
+export function saveLoginSession(
+  database: DatabaseSync,
+  session: { digest: string; expiresAt: number },
+  verifiedPasswordHash: string,
+) {
+  const result = database.prepare(`
+    INSERT INTO admin_session (token_digest, expires_at)
+    SELECT ?, ? FROM administrator WHERE id = 1 AND password_hash = ?
+  `).run(session.digest, session.expiresAt, verifiedPasswordHash);
+
+  return result.changes === 1;
+}
+
 export function hasAdminSession(database: DatabaseSync, token: string | undefined): boolean {
   return token !== undefined && sessionExpiresAt(database, token) > Date.now();
 }

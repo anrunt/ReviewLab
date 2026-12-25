@@ -81,6 +81,23 @@ docker compose restart server && docker compose logs server
 
 Once setup completes, `/data/setup-code` is deleted and initial setup is permanently closed for that volume.
 
+## Resetting the administrator password
+
+On the Docker host, open an interactive terminal in the deployment directory.
+For a remote host, sign in over SSH first. With the configured server running, run:
+
+```sh
+docker compose exec server reset-password
+```
+
+Enter the new password twice (at least 15 characters). Neither entry is shown.
+Press Ctrl+C to cancel. Cancelling or entering different passwords leaves the
+current password and sessions unchanged.
+
+A successful reset signs out every administrator session. Sign in again with
+the new password. Setup stays closed, and integrations and review data remain
+on the same volume.
+
 ## Connecting OpenAI on a remote VPS
 
 OpenAI Sign in with ChatGPT always redirects the browser to `http://127.0.0.1:1455/auth/callback`. Keep port `1455` bound strictly to `127.0.0.1` on the Docker host (`127.0.0.1:1455:1455`) and never expose it through your reverse proxy or firewall.
