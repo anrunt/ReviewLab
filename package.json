@@ -2,7 +2,7 @@
   "name": "ai-reviewer",
   "version": "1.0.0",
   "private": true,
-  "description": "",
+  "description": "Self-hosted, crash-resumable AI pull request reviewer built to catch real bugs—not style nits.",
   "scripts": {
     "dev": "tsx --env-file-if-exists=.env apps/cli/src/cli.ts",
     "dev:server": "pnpm --filter @review-lab/server dev",
