@@ -1,7 +1,6 @@
 import { hash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Hono, MiddlewareHandler } from "hono";
-import { bodyLimit } from "hono/body-limit";
 import { Octokit } from "octokit";
 import { hasAdminSession } from "./admin-session.js";
 import { z } from "zod";
@@ -56,19 +55,16 @@ type ManifestExchangeResult =
   | { status: "exchange_failed" }
   | { status: "invalid_response" };
 
+type AdminMiddleware = MiddlewareHandler<{ Variables: { adminToken: string } }>;
+
 export function registerGitHubApp(
   app: Hono,
   database: DatabaseSync,
   publicUrl: URL,
-  requireAdmin: MiddlewareHandler<{ Variables: { adminToken: string } }>,
-  requireJson: MiddlewareHandler,
+  requireAdmin: AdminMiddleware,
+  requireAdminJson: AdminMiddleware,
   apiBaseUrl = defaultGitHubApiBaseUrl,
 ) {
-  const limitManifestBody = bodyLimit({
-    maxSize: 4 * 1024,
-    onError: context => context.json({ error: "Request too large." }, 413),
-  });
-
   app.get("/api/github-app/status", requireAdmin, (context) => {
     context.header("Cache-Control", "no-store");
     const registered = getGitHubAppSummary(database);
@@ -89,7 +85,7 @@ export function registerGitHubApp(
     });
   });
 
-  app.post("/api/github-app/manifest", requireJson, requireAdmin, limitManifestBody, async (context) => {
+  app.post("/api/github-app/manifest", requireAdminJson, async (context) => {
     context.header("Cache-Control", "no-store");
 
     if (!isPublicHttpsUrl(publicUrl)) {

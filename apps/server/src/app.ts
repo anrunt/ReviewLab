@@ -177,7 +177,7 @@ export function createApp(
     return context.body(null, 204);
   });
 
-  registerGitHubApp(app, database, publicUrl, requireAdminSession(database), requirePanelJson(publicUrl), githubApiBaseUrl);
+  registerGitHubApp(app, database, publicUrl, requireAdmin, requireAdminJson, githubApiBaseUrl);
 
   app.all("/api/*", context => context.json({ error: "Unknown API operation." }, 404));
 

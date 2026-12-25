@@ -1,7 +1,7 @@
 import { createFileRoute, redirect, useRouter, useRouterState } from "@tanstack/react-router";
 import { useActionState } from "react";
-import { GitHubAppSection } from "../github-app";
 import { loadConfiguredStatus } from "../auth-status";
+import { GitHubAppSection } from "../github-app";
 import { OpenAISection } from "../openai";
 
 export const Route = createFileRoute("/")({
@@ -29,6 +29,7 @@ function PanelPage() {
     <>
       <AdministratorPanel />
       <OpenAISection />
+      <GitHubAppSection />
     </>
   );
 }
@@ -75,7 +76,6 @@ function AdministratorPanel() {
           {pending ? "Logging out…" : "Log out"}
         </button>
       </form>
-      <GitHubAppSection />
     </>
   );
 }
