@@ -4,20 +4,16 @@ import { mkdtempDisposableSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { createApp } from "../src/app.js";
 import { z } from "zod";
 import {
   createAdminSession,
-  hasAdminSession,
   revokeAdminSession,
   saveAdminSession,
 } from "../src/admin-session.js";
 import {
-  getAdministratorPasswordHash,
   getGitHubAppCredentials,
-  hasAdministrator,
   openDatabase,
 } from "../src/database.js";
 import { Setup } from "../src/setup.js";
@@ -365,90 +361,6 @@ test("github-app:rejects-foreign-session-expired-and-replayed-callbacks", async 
   const validResponse = await harness.get(`/api/github-app/callback?code=good-code&state=${encodeURIComponent(validState)}`, secondAdmin.cookie);
   assert.equal(validResponse.status, 303);
   assert.equal(getGitHubAppCredentials(harness.database)?.appId, 55003);
-});
-
-test("github-app:migrates-v2-database-preserving-users-and-sessions", async (t) => {
-  const resources = new DisposableStack();
-  t.after(() => resources.dispose());
-  const directory = resources.use(mkdtempDisposableSync(join(tmpdir(), "review-lab-migrate-"))).path;
-  const session = createAdminSession();
-  const passwordHash = "scrypt$preserved-admin-hash";
-
-  const v2 = new DatabaseSync(join(directory, "server.sqlite"));
-
-  try {
-    v2.exec(`
-      BEGIN;
-      CREATE TABLE administrator (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
-        password_hash TEXT NOT NULL
-      ) STRICT;
-      CREATE TABLE admin_session (
-        token_digest TEXT PRIMARY KEY,
-        expires_at INTEGER NOT NULL
-      ) STRICT;
-      PRAGMA application_id = 0x524C4142;
-      PRAGMA user_version = 2;
-      COMMIT;
-    `);
-    v2.prepare("INSERT INTO administrator (id, password_hash) VALUES (1, ?)").run(passwordHash);
-    v2.prepare("INSERT INTO admin_session (token_digest, expires_at) VALUES (?, ?)").run(session.digest, session.expiresAt);
-  } finally {
-    v2.close();
-  }
-
-  const migrated = resources.use(openDatabase(directory));
-  assert.equal(migrated.prepare("PRAGMA user_version").get()?.user_version, 3);
-  assert.equal(hasAdministrator(migrated), true);
-  assert.equal(getAdministratorPasswordHash(migrated), passwordHash);
-  assert.equal(hasAdminSession(migrated, session.token), true);
-
-  const github = await startMockGitHub(t, () => ({
-    status: 201,
-    body: {
-      id: 77001,
-      slug: "migrated-app",
-      name: "Review Lab Migrated",
-      html_url: "https://github.com/apps/migrated-app",
-      owner: { id: 404, login: "octocat", type: "User" },
-      created_at: "2026-03-04T08:00:00Z",
-      pem: fakePem,
-      webhook_secret: fakeWebhookSecret,
-    },
-  }));
-
-  const publicUrl = new URL(publicOrigin);
-  const app = createApp(migrated, publicUrl, new Setup(directory), undefined, github.baseUrl);
-  const cookie = `admin_session=${session.token}`;
-
-  const manifestResponse = await app.request("/api/github-app/manifest", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Origin: publicOrigin, Cookie: cookie },
-    body: JSON.stringify({ accountType: "personal" }),
-  });
-
-  assert.equal(manifestResponse.status, 200);
-  const { actionUrl } = manifestPayloadSchema.parse(await manifestResponse.json());
-  const state = new URL(actionUrl).searchParams.get("state");
-  assert.ok(state);
-
-  const callbackResponse = await app.request(`/api/github-app/callback?code=migrated-code&state=${encodeURIComponent(state)}`, {
-    headers: { Cookie: cookie },
-  });
-
-  assert.equal(callbackResponse.status, 303);
-  assert.equal(getGitHubAppCredentials(migrated)?.appId, 77001);
-
-  const unsupportedDir = resources.use(mkdtempDisposableSync(join(tmpdir(), "review-lab-badver-"))).path;
-  const badVersion = new DatabaseSync(join(unsupportedDir, "server.sqlite"));
-
-  try {
-    badVersion.exec("PRAGMA application_id = 0x524C4142; PRAGMA user_version = 4;");
-  } finally {
-    badVersion.close();
-  }
-
-  assert.throws(() => openDatabase(unsupportedDir), /unsupported schema/i);
 });
 
 async function startManifest(

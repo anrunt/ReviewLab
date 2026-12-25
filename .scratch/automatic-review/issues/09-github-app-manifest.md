@@ -17,6 +17,6 @@ Status: done
 
 ## Comments
 
-`pnpm test github-app:` (5/5) oraz `pnpm test auth:` (6/6): konto osobiste i organizacja, HTTPS, sesja, odrzucenie obcych i powtórzonych odpowiedzi, migracja SQLite v2 → v3 oraz odczyt danych aplikacji po restarcie. Wymiana kodu przez Octokit z kontrolowaną odpowiedzią HTTP. Sprawdzono też manifest organizacji w Dockerze za lokalnym reverse proxy HTTPS. Nie rejestrowano rzeczywistej aplikacji; instalacja jest w #10.
+`pnpm test github-app:` (4/4) oraz `pnpm test auth:` (6/6): konto osobiste i organizacja, HTTPS, sesja, odrzucenie obcych i powtórzonych odpowiedzi oraz odczyt danych aplikacji po restarcie. Wymiana kodu przez Octokit z kontrolowaną odpowiedzią HTTP. Sprawdzono też manifest organizacji w Dockerze za lokalnym reverse proxy HTTPS. Nie rejestrowano rzeczywistej aplikacji; instalacja jest w #10.
 
-Zintegrowane zmiany #05, #07 i #09: `pnpm check` (lint, typy, 71/71 testów) i `pnpm build:web` przeszły. Status dotyczy odbioru implementacji, nie scalenia PR-a.
+Po aktualizacji o `feature/automatic-review`: `pnpm check` (lint, typy, 72/72 testów) i `pnpm build:web` przeszły. Status dotyczy odbioru implementacji, nie scalenia PR-a.

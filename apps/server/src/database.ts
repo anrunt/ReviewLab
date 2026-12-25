@@ -8,33 +8,6 @@ const applicationId = 0x524C4142;
 
 const schemaVersion = 3;
 
-const gitHubAppTablesSql = `
-  CREATE TABLE github_app_registration (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    state_digest TEXT NOT NULL UNIQUE,
-    session_token_digest TEXT NOT NULL,
-    account_type TEXT NOT NULL CHECK (account_type IN ('personal', 'organization')),
-    organization TEXT,
-    webhook_url TEXT NOT NULL,
-    expires_at INTEGER NOT NULL,
-    CHECK (
-      (account_type = 'personal' AND organization IS NULL)
-      OR (account_type = 'organization' AND organization IS NOT NULL)
-    )
-  ) STRICT;
-  CREATE TABLE github_app (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    app_id INTEGER NOT NULL,
-    slug TEXT NOT NULL,
-    name TEXT NOT NULL,
-    owner_login TEXT NOT NULL,
-    owner_type TEXT NOT NULL CHECK (owner_type IN ('User', 'Organization')),
-    webhook_url TEXT NOT NULL,
-    private_key TEXT NOT NULL,
-    webhook_secret TEXT NOT NULL
-  ) STRICT;
-`;
-
 const appSummaryColumns = `
   slug, name, owner_login AS ownerLogin, owner_type AS ownerType, webhook_url AS webhookUrl
 `;
@@ -84,13 +57,36 @@ export function openDatabase(dataDir: string) {
           token_digest TEXT PRIMARY KEY,
           expires_at INTEGER NOT NULL
         ) STRICT;
-        ${gitHubAppTablesSql}
+        CREATE TABLE github_app_registration (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          state_digest TEXT NOT NULL UNIQUE,
+          session_token_digest TEXT NOT NULL,
+          account_type TEXT NOT NULL CHECK (account_type IN ('personal', 'organization')),
+          organization TEXT,
+          webhook_url TEXT NOT NULL,
+          expires_at INTEGER NOT NULL,
+          CHECK (
+            (account_type = 'personal' AND organization IS NULL)
+            OR (account_type = 'organization' AND organization IS NOT NULL)
+          )
+        ) STRICT;
+        CREATE TABLE github_app (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          app_id INTEGER NOT NULL,
+          slug TEXT NOT NULL,
+          name TEXT NOT NULL,
+          owner_login TEXT NOT NULL,
+          owner_type TEXT NOT NULL CHECK (owner_type IN ('User', 'Organization')),
+          webhook_url TEXT NOT NULL,
+          private_key TEXT NOT NULL,
+          webhook_secret TEXT NOT NULL
+        ) STRICT;
         PRAGMA application_id = ${applicationId};
         PRAGMA user_version = ${schemaVersion};
         COMMIT;
       `);
     } else {
-      validateAndMigrateDatabase(database);
+      validateDatabase(database);
     }
 
     return database;
@@ -251,11 +247,11 @@ function protectAuxiliaryFiles(path: string) {
   }
 }
 
-function validateAndMigrateDatabase(database: DatabaseSync) {
+function validateDatabase(database: DatabaseSync) {
   const application = database.prepare("PRAGMA application_id").get();
   const version = database.prepare("PRAGMA user_version").get()?.user_version;
 
-  if (application?.application_id !== applicationId || (version !== 2 && version !== schemaVersion)) {
+  if (application?.application_id !== applicationId || version !== schemaVersion) {
     throw new Error("Unrecognized database or unsupported schema version.");
   }
 
@@ -265,15 +261,6 @@ function validateAndMigrateDatabase(database: DatabaseSync) {
 
   database.prepare("SELECT id, password_hash FROM administrator LIMIT 1").get();
   database.prepare("SELECT token_digest, expires_at FROM admin_session LIMIT 1").get();
-
-  if (version === 2) {
-    database.exec(`
-      BEGIN;
-      ${gitHubAppTablesSql}
-      PRAGMA user_version = ${schemaVersion};
-      COMMIT;
-    `);
-  }
 
   database.prepare(`
     SELECT id, state_digest, session_token_digest, account_type, organization, webhook_url, expires_at
