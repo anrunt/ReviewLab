@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempDisposableSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -20,7 +21,8 @@ import { Setup } from "../src/setup.js";
 
 const publicOrigin = "https://review.example.com";
 
-const fakePem = "-----BEGIN RSA PRIVATE KEY-----\nTEST-PRIVATE-KEY-MATERIAL\n-----END RSA PRIVATE KEY-----";
+const fakePem = generateKeyPairSync("rsa", { modulusLength: 2048 })
+  .privateKey.export({ type: "pkcs1", format: "pem" }).toString();
 
 const fakeWebhookSecret = "whsec_super_secret_webhook_token_12345";
 
@@ -102,6 +104,8 @@ test("github-app:manifest-and-registration-personal", async (t) => {
     name: z.string().min(1),
     url: z.string(),
     redirect_url: z.string(),
+    setup_url: z.string(),
+    setup_on_update: z.boolean(),
     hook_attributes: z.object({ url: z.string(), active: z.boolean() }),
     public: z.boolean(),
     default_events: z.array(z.string()),
@@ -110,6 +114,8 @@ test("github-app:manifest-and-registration-personal", async (t) => {
 
   assert.equal(manifest.url, publicOrigin);
   assert.equal(manifest.redirect_url, "https://review.example.com/api/github-app/callback");
+  assert.equal(manifest.setup_url, "https://review.example.com/api/github-app/installed");
+  assert.equal(manifest.setup_on_update, true);
   assert.deepEqual(manifest.hook_attributes, {
     url: "https://review.example.com/api/github/webhook",
     active: true,
@@ -158,6 +164,7 @@ test("github-app:manifest-and-registration-personal", async (t) => {
   const credentials = getGitHubAppCredentials(restarted.database);
   assert.ok(credentials);
   assert.equal(credentials.appId, 42001);
+  assert.equal(credentials.ownerId, 101);
   assert.equal(credentials.privateKey, fakePem);
   assert.equal(credentials.webhookSecret, fakeWebhookSecret);
   assert.equal(credentials.ownerLogin, "octocat");
@@ -439,6 +446,13 @@ async function startMockGitHub(
   const receivedCodes: string[] = [];
 
   const server = createServer((request: IncomingMessage, response: ServerResponse) => {
+    if (request.method === "GET" && request.url === "/app/installations") {
+      response.writeHead(200, { "Content-Type": "application/json", Connection: "close" });
+      response.end("[]");
+
+      return;
+    }
+
     const match = request.url?.match(/^\/app-manifests\/([^/]+)\/conversions$/);
 
     if (request.method !== "POST" || !match?.[1]) {
@@ -476,7 +490,7 @@ async function startMockGitHub(
 
 function assertNoSecrets(text: string) {
   assert.equal(text.includes(fakePem), false, "Response must not contain the private key PEM");
-  assert.equal(text.includes("TEST-PRIVATE-KEY-MATERIAL"), false, "Response must not contain private key material");
+  assert.equal(text.includes("BEGIN RSA PRIVATE KEY"), false, "Response must not contain private key material");
   assert.equal(text.includes(fakeWebhookSecret), false, "Response must not contain the webhook secret");
   assert.equal(text.includes(fakeClientSecret), false, "Response must not contain client_secret");
 }
