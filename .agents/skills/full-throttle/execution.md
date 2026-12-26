@@ -119,11 +119,12 @@ the user for a decision.
 
 ## 4. Walk through the implementation
 
-Skip this step if no code changed or the user opts out.
+Skip this step only if no code changed or the user opts out.
 
-When PRs were opened and launching threads is authorized, open one new
-top-level T3 thread per PR via `t3_thread_launch` (combining all tickets
-that share a PR into one thread) before the final report:
+When separate walkthrough threads were approved (for multiple PRs or
+when requested), open one new top-level T3 thread per PR via
+`t3_thread_launch` (combining all tickets that share a PR into one
+thread) before the final report:
 
 - Bind each thread to its PR branch in an isolated worktree via
   `workspaceStrategy` (`existing_worktree` or `worktree`) so the user can
@@ -138,5 +139,7 @@ that share a PR into one thread) before the final report:
 - Include each launched thread's verbatim `link` and PR URL in the lead's
   final report instead of running the walkthrough in the lead thread.
 
-When no PRs were opened, run [walkthrough.md](walkthrough.md) directly
-in the lead thread after the final report.
+Otherwise (single PR in this thread, no PRs opened, or separate threads
+not approved), start [walkthrough.md](walkthrough.md) directly in the
+lead thread in the same response right after the final report (roadmap
+and stage 1 only, then wait).
