@@ -2,10 +2,13 @@ import { hash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Hono, MiddlewareHandler } from "hono";
 import { Octokit } from "octokit";
+import { createInstallationSync, gitHubOptions } from "./github-installation.js";
+import { registerGitHubWebhook } from "./github-webhook.js";
 import { hasAdminSession } from "./admin-session.js";
 import { z } from "zod";
 import {
   consumeGitHubAppRegistration,
+  getGitHubAppCredentials,
   getGitHubAppSummary,
   hasGitHubApp,
   saveGitHubApp,
@@ -43,6 +46,7 @@ const convertedGitHubAppSchema = z.object({
   pem: z.string().min(1),
   webhook_secret: z.string().min(1),
   owner: z.object({
+    id: z.int().positive(),
     login: z.string().min(1),
     type: z.enum(["User", "Organization"]),
   }),
@@ -65,15 +69,25 @@ export function registerGitHubApp(
   requireAdminJson: AdminMiddleware,
   apiBaseUrl = defaultGitHubApiBaseUrl,
 ) {
-  app.get("/api/github-app/status", requireAdmin, (context) => {
-    context.header("Cache-Control", "no-store");
-    const registered = getGitHubAppSummary(database);
+  const syncInstallation = createInstallationSync(database, apiBaseUrl);
+  registerGitHubWebhook(app, database, syncInstallation);
 
-    if (registered) {
-      return context.json({
-        status: "needs_installation" as const,
-        app: registered,
-      });
+  app.get("/api/github-app/status", requireAdmin, async (context) => {
+    context.header("Cache-Control", "no-store");
+    const credentials = getGitHubAppCredentials(database);
+
+    if (credentials) {
+      const installation = await syncInstallation(credentials).catch(() => null);
+
+      if (!hasAdminSession(database, context.var.adminToken)) {
+        return context.json({ error: "Sign in required." }, 401);
+      }
+
+      if (!installation) {
+        return context.json({ error: "Could not check the GitHub App installation." }, 502);
+      }
+
+      return context.json({ ...installation, app: getGitHubAppSummary(database) });
     }
 
     const publicHttpsReady = isPublicHttpsUrl(publicUrl);
@@ -124,6 +138,8 @@ export function registerGitHubApp(
       url: publicUrl.origin,
       description: "Automatic pull request reviews for this Review Lab instance.",
       redirect_url: new URL("/api/github-app/callback", publicUrl).href,
+      setup_url: new URL("/api/github-app/installed", publicUrl).href,
+      setup_on_update: true,
       hook_attributes: {
         url: webhookUrl,
         active: true,
@@ -138,6 +154,8 @@ export function registerGitHubApp(
 
     return context.json({ actionUrl, manifest });
   });
+
+  app.get("/api/github-app/installed", context => context.redirect("/", 303));
 
   app.get("/api/github-app/callback", requireAdmin, async (context) => {
     context.header("Cache-Control", "no-store");
@@ -197,6 +215,7 @@ export function registerGitHubApp(
       appId: exchanged.app.id,
       slug: exchanged.app.slug,
       name: exchanged.app.name,
+      ownerId: exchanged.app.owner.id,
       ownerLogin: exchanged.app.owner.login,
       ownerType: exchanged.app.owner.type,
       webhookUrl: registration.webhookUrl,
@@ -213,22 +232,7 @@ export function registerGitHubApp(
 }
 
 async function exchangeManifestCode(code: string, apiBaseUrl: string): Promise<ManifestExchangeResult> {
-  const octokit = new Octokit({
-    baseUrl: apiBaseUrl,
-    request: { signal: AbortSignal.timeout(10_000) },
-    retry: { enabled: false },
-    throttle: {
-      enabled: false,
-      onRateLimit: () => false,
-      onSecondaryRateLimit: () => false,
-    },
-    log: {
-      debug() {},
-      info() {},
-      warn() {},
-      error() {},
-    },
-  });
+  const octokit = new Octokit(gitHubOptions(apiBaseUrl));
 
   let data: ConvertedGitHubApp;
 

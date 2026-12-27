@@ -1,6 +1,14 @@
 import { useEffect, useState, type SubmitEvent } from "react";
 import { z } from "zod";
 
+const appSummary = z.object({
+  slug: z.string().min(1),
+  name: z.string().min(1),
+  ownerLogin: z.string().min(1),
+  ownerType: z.enum(["User", "Organization"]),
+  webhookUrl: z.string().min(1),
+});
+
 const gitHubAppStatusSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("not_registered"),
@@ -9,13 +17,18 @@ const gitHubAppStatusSchema = z.discriminatedUnion("status", [
   }),
   z.object({
     status: z.literal("needs_installation"),
-    app: z.object({
-      slug: z.string().min(1),
-      name: z.string().min(1),
-      ownerLogin: z.string().min(1),
-      ownerType: z.enum(["User", "Organization"]),
-      webhookUrl: z.string().min(1),
-    }),
+    app: appSummary,
+  }),
+  z.object({
+    status: z.literal("installed"),
+    app: appSummary,
+    settingsUrl: z.url({ protocol: /^https$/, hostname: /^github\.com$/ }),
+    repositories: z.array(z.string()),
+  }),
+  z.object({
+    status: z.literal("suspended"),
+    app: appSummary,
+    settingsUrl: z.url({ protocol: /^https$/, hostname: /^github\.com$/ }),
   }),
 ]);
 
@@ -112,8 +125,8 @@ export function GitHubAppSection() {
           onAlreadyRegistered={reload}
         />
       )}
-      {loadState.status === "loaded" && loadState.data.status === "needs_installation" && (
-        <NeedsInstallationView app={loadState.data.app} />
+      {loadState.status === "loaded" && loadState.data.status !== "not_registered" && (
+        <InstallationView installation={loadState.data} reload={reload} />
       )}
     </section>
   );
@@ -279,36 +292,76 @@ function RegistrationForm({
   );
 }
 
-function NeedsInstallationView({
-  app,
+function InstallationView({
+  installation,
+  reload,
 }: {
-  app: Extract<GitHubAppStatus, { status: "needs_installation" }>["app"];
+  installation: Exclude<GitHubAppStatus, { status: "not_registered" }>;
+  reload: () => void;
 }) {
+  const { app, status } = installation;
+
+  const labels = {
+    installed: "Installed",
+    suspended: "Suspended",
+    needs_installation: "Needs installation",
+  };
+
   return (
     <div className="mt-2">
-      <p className="flex items-center gap-2 text-sm font-medium text-amber-800">
-        <span className="size-2 rounded-full bg-amber-500" />
-        Needs installation
-      </p>
-      <p className="mt-2 text-sm leading-6 text-slate-600">
-        Your private GitHub App is registered. No repositories are covered by automatic review until you install it.
-      </p>
-      <dl className="mt-4 wrap-anywhere space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
-        <div className="flex justify-between gap-4">
-          <dt className="text-slate-600">App</dt>
-          <dd className="font-medium text-slate-900">{app.name} ({app.slug})</dd>
-        </div>
-        <div className="flex justify-between gap-4">
-          <dt className="text-slate-600">Owner</dt>
-          <dd className="font-medium text-slate-900">
-            {app.ownerLogin} ({app.ownerType === "Organization" ? "Organization" : "Personal account"})
-          </dd>
-        </div>
-        <div className="flex justify-between gap-4">
-          <dt className="text-slate-600">Webhook</dt>
-          <dd className="break-all font-mono text-xs text-slate-900">{app.webhookUrl}</dd>
-        </div>
+      <div className="flex items-center justify-between gap-2">
+        <p className={`flex items-center gap-2 text-sm font-medium ${status === "installed" ? "text-emerald-700" : "text-amber-800"}`}>
+          <span className="size-2 shrink-0 rounded-full bg-current" />
+          {labels[status]}
+        </p>
+        <button
+          type="button"
+          onClick={reload}
+          className="cursor-pointer py-2 text-sm font-semibold text-indigo-700 hover:text-indigo-900 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-indigo-600"
+        >
+          Refresh
+        </button>
+      </div>
+      {status === "needs_installation" && (
+        <p className="mt-2 text-sm leading-6 text-slate-600">
+          Install your registered app on GitHub to choose which repositories Review Lab can access.
+        </p>
+      )}
+      {status === "suspended" && (
+        <p className="mt-2 text-sm leading-6 text-amber-800">
+          Review Lab has no repository access while this installation is suspended.
+        </p>
+      )}
+      <dl className="mt-4 grid gap-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-[auto_1fr] sm:gap-x-4">
+        <dt className="text-slate-600">App</dt>
+        <dd className="wrap-anywhere font-medium text-slate-900">{app.name} ({app.slug})</dd>
+        <dt className="text-slate-600">Owner</dt>
+        <dd className="wrap-anywhere font-medium text-slate-900">
+          {app.ownerLogin} ({app.ownerType === "Organization" ? "Organization" : "Personal account"})
+        </dd>
+        <dt className="text-slate-600">Webhook</dt>
+        <dd className="wrap-anywhere font-mono text-xs text-slate-900">{app.webhookUrl}</dd>
       </dl>
+      {installation.status === "installed" && (
+        <div className="mt-4">
+          <h3 className="text-sm font-semibold">Repositories ({installation.repositories.length})</h3>
+          {installation.repositories.length === 0 ? (
+            <p className="mt-2 text-sm text-slate-600">No repositories selected.</p>
+          ) : (
+            <ul className="mt-2 max-h-56 divide-y divide-slate-200 overflow-y-auto wrap-anywhere text-sm">
+              {installation.repositories.map(name => <li className="py-2" key={name}>{name}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
+      <a
+        href={installation.status === "needs_installation"
+          ? `https://github.com/apps/${encodeURIComponent(app.slug)}/installations/new`
+          : installation.settingsUrl}
+        className="mt-4 block rounded-lg bg-indigo-600 px-4 py-2.5 text-center text-sm font-semibold text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-indigo-600"
+      >
+        {status === "needs_installation" ? "Install on GitHub" : "Manage installation on GitHub"}
+      </a>
     </div>
   );
 }

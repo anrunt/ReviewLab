@@ -48,7 +48,7 @@ printf 'PUBLIC_URL=https://review.example.com\nREVIEW_LAB_VERSION=%s\n' "$VERSIO
 
 - `PUBLIC_URL` is the exact public HTTPS origin without a path, query string, fragment or credentials. Review Lab uses it for setup links, browser origin checks and secure sessions.
 - `REVIEW_LAB_VERSION` selects the image tag, including the leading `v`. Set it to `latest` or omit it to follow the latest stable image on your next pull. Running containers do not update automatically.
-- The GitHub App webhook URL is `https://review.example.com/api/github/webhook` for this example. Allow GitHub to POST to that path over HTTPS without a proxy login or redirect. The manifest uses the origin from `PUBLIC_URL`. Webhook processing depends on the features included in your selected release.
+- The GitHub App webhook URL is `https://review.example.com/api/github/webhook` for this example. Allow GitHub to POST to that path over HTTPS without a proxy login or redirect. The manifest uses the origin from `PUBLIC_URL`.
 
 ```sh
 docker compose pull
@@ -72,6 +72,12 @@ docker compose exec server cat /data/setup-code
 ```
 
 Review Lab removes `/data/setup-code` when you use the code. Once you set a password, initial setup stays closed for that volume.
+
+## Installing the GitHub App
+
+After registration, select **Install on GitHub** and grant access to repositories on the app owner's account or organization. GitHub redirects you back to the panel. Use **Manage installation on GitHub** to change the selection and **Refresh** to confirm access.
+
+Review Lab synchronizes installation events and the current repository list. It does not retrieve missed events or scan existing pull requests. Installing the app alone does not run reviews.
 
 ## Resetting the administrator password
 
