@@ -24,7 +24,7 @@ across files, functions and system boundaries.
 
 At each important step:
 
-- Show the relevant code with clickable file and line references.
+- Show the relevant code with file and line references.
 - Show the actual shape and example values of incoming data.
 - Explain what the code does and why it is necessary.
 - Trace transformations, validation, side effects and state changes.
