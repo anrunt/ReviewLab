@@ -288,10 +288,35 @@ export function finishPullRequestVerification(
   const readyAt = result.status === "queued" ? Date.now() : null;
   const skipReason = result.status === "skipped" ? result.skipReason : null;
 
-  database.prepare(`
+  const update = database.prepare(`
     UPDATE review_job SET status = ?, ready_at = ?, skip_reason = ?
     WHERE id = ? AND status = 'pending_verification'
   `).run(result.status, readyAt, skipReason, jobId);
+
+  return update.changes === 1;
+}
+
+export function startCommentPublication(database: DatabaseSync, jobId: string) {
+  const update = database.prepare(`
+    UPDATE review_job SET publication_status = 'sending'
+    WHERE id = ? AND status = 'queued' AND publication_status IS NULL AND comment_id IS NULL
+  `).run(jobId);
+
+  return update.changes === 1;
+}
+
+export function finishCommentPublication(
+  database: DatabaseSync,
+  jobId: string,
+  result: { status: "published"; commentId: number } | { status: "unconfirmed" | "failed" },
+) {
+  const jobStatus = result.status === "failed" ? "failed" : "queued";
+  const commentId = result.status === "published" ? result.commentId : null;
+
+  database.prepare(`
+    UPDATE review_job SET status = ?, publication_status = ?, comment_id = ?
+    WHERE id = ? AND status = 'queued' AND publication_status = 'sending' AND comment_id IS NULL
+  `).run(jobStatus, result.status, commentId, jobId);
 }
 
 export function endRepositoryAccess(
