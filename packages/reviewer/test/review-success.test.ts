@@ -6,13 +6,13 @@ import { test, type TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { ToolResultEntry } from "@earendil-works/pi-durable";
 import { ReviewConversation } from "../src/conversation.js";
 import { generateReviewId, resumeReview, runReview, type ReviewReport } from "../src/index.js";
 import { getReviewPaths } from "../src/review-paths.js";
 import { startReviewGitHub } from "./github.js";
+import { saveTestOAuth, useTestModel } from "./openai.js";
 
 const filePath = "limit.txt";
 
@@ -46,6 +46,7 @@ test("review:success", async (t) => {
   process.env.HOME = home;
   assert.ok(homedir() === home, "Review must use the isolated home directory");
 
+  await saveTestOAuth(home);
   await using github = await startReviewGitHub(home, { title: "Change batch size", filePath, before: "1", after: content });
   const model = mockModel(t);
   const reviewId = generateReviewId();
@@ -103,15 +104,8 @@ test("review:success", async (t) => {
 });
 
 function mockModel(t: TestContext) {
-  const faux = fauxProvider({ provider: "openai", models: [{ id: "gpt-6.1-sol", reasoning: true }] });
+  const faux = useTestModel(t.mock);
   const model: { state: typeof faux.state; read?: Message } = { state: faux.state };
-  const register = ModelRuntime.prototype.registerNativeProvider;
-
-  t.mock.method(ModelRuntime.prototype, "registerNativeProvider", function (this: ModelRuntime) {
-    register.call(this, faux.provider);
-  });
-  t.mock.method(ModelRuntime.prototype, "listCredentials", async () => [{ providerId: "openai", type: "oauth" }]);
-  t.mock.method(ModelRuntime.prototype, "getAuth", async () => ({ source: "OAuth", auth: {} }));
 
   const submission = fauxAssistantMessage(fauxToolCall("submit_review_report", report), { stopReason: "toolUse" });
 

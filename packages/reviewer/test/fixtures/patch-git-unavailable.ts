@@ -4,13 +4,13 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { ToolResultEntry } from "@earendil-works/pi-durable";
 import { ReviewConversation } from "../../src/conversation.js";
 import { generateReviewId, runReview, type ReviewReport } from "../../src/index.js";
 import { getReviewPaths } from "../../src/review-paths.js";
 import { startReviewGitHub } from "../github.js";
+import { saveTestOAuth, useTestModel } from "../openai.js";
 
 const filePath = "greeting.txt";
 
@@ -27,6 +27,8 @@ const home = homedir();
 const emptyPath = join(home, "empty-path");
 
 await mkdir(emptyPath);
+
+await saveTestOAuth(home);
 
 await using github = await startReviewGitHub(home);
 
@@ -67,14 +69,7 @@ try {
 process.stdout.write("Isolated process: missing Git produced report_git_failed, used 0 report corrections and left the snapshot unchanged.\n");
 
 function mockModel(emptyPath: string, snapshotPath: string) {
-  const faux = fauxProvider({ provider: "openai", models: [{ id: "gpt-6.1-sol", reasoning: true }] });
-  const register = ModelRuntime.prototype.registerNativeProvider;
-
-  mock.method(ModelRuntime.prototype, "registerNativeProvider", function (this: ModelRuntime) {
-    register.call(this, faux.provider);
-  });
-  mock.method(ModelRuntime.prototype, "listCredentials", async () => [{ providerId: "openai", type: "oauth" }]);
-  mock.method(ModelRuntime.prototype, "getAuth", async () => ({ source: "OAuth", auth: {} }));
+  const faux = useTestModel(mock);
 
   const report: ReviewReport = {
     summary: "The greeting is too brief.", findings: [{
