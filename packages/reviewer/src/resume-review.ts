@@ -16,15 +16,15 @@ export async function resumeReview(options: ReviewOptions): Promise<ReviewResult
     return invalid;
   }
 
-  const { reviewId, githubToken, signal } = options;
+  const { reviewId, signal } = options;
   let review: ReviewConversation | undefined;
   let result: ReviewResult;
 
   try {
-    review = await ReviewConversation.open(reviewId, githubToken);
+    review = await ReviewConversation.open(reviewId, options);
     signal.throwIfAborted();
 
-    const report = review.state.report ?? await resumeAnalysis(review, githubToken, signal);
+    const report = review.state.report ?? await resumeAnalysis(review, options);
 
     result = await completeReview(review, report);
   } catch (error) {
@@ -34,9 +34,11 @@ export async function resumeReview(options: ReviewOptions): Promise<ReviewResult
   return closeReview(review, result);
 }
 
-async function resumeAnalysis(review: ReviewConversation, githubToken: string, signal: AbortSignal) {
+async function resumeAnalysis(review: ReviewConversation, options: ReviewOptions) {
+  const { signal } = options;
+
   if (review.state.stage === "preparing_snapshot") {
-    await prepareReviewSnapshot(review, githubToken, signal);
+    await prepareReviewSnapshot(review, options);
   }
 
   if (review.state.stage !== "analyzing") {

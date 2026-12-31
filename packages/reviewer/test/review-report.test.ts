@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, rename, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test, type TestContext } from "node:test";
@@ -9,11 +9,11 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { Harness, ROOT_CONVERSATION_ID, ToolResultEntry } from "@earendil-works/pi-durable";
-import { create } from "tar";
 import { ReviewConversation } from "../src/conversation.js";
 import { generateReviewId, reviewIdSchema, resumeReview, retryReview, runReview, type ReviewId, type ReviewReport } from "../src/index.js";
 import { getReviewPaths } from "../src/review-paths.js";
 import { ReviewDoc } from "../src/review-state.js";
+import { startReviewGitHub } from "./github.js";
 
 const filePath = "limit.txt";
 
@@ -273,14 +273,14 @@ async function runWorker(scenario: "correction" | "reminder", operation: "start"
   assert.ok(home);
   assert.ok(process.send);
   const send = process.send.bind(process);
+  await using github = await startReviewGitHub(home, { title: "Change batch size", filePath, before: "1", after: content });
   const faux = configureModel(mock);
-  const options = { reviewId, githubToken: "synthetic-github-token", signal: AbortSignal.timeout(30_000) };
+  const options = { reviewId, ...github.options, signal: AbortSignal.timeout(30_000) };
   const invalid = submission({ ...report, summary: "   " });
   const first = scenario === "correction" ? invalid : answer;
   let reminders = 0;
 
   if (operation === "start") {
-    await mockGitHub(mock, home);
     faux.setResponses([first, async ({ messages }) => {
       reminders = countReminders(messages);
       const last = messages.at(-1);
@@ -299,7 +299,6 @@ async function runWorker(scenario: "correction" | "reminder", operation: "start"
     assert.fail("Review returned before process interruption");
   }
 
-  mock.method(globalThis, "fetch", async () => assert.fail("Unexpected HTTP request during resume"));
   const before = await inspect(reviewId, options.githubToken);
 
   assert.equal(before.report, null);
@@ -313,6 +312,7 @@ async function runWorker(scenario: "correction" | "reminder", operation: "start"
   const result = await resumeReview(options);
   const after = await inspect(reviewId, options.githubToken);
 
+  assert.deepEqual(github.requests, []);
   assert.equal(after.report, null);
   assert.equal(result.status, "failed");
   assert.match(result.error.message, scenario === "correction" ? /rejected after one correction/ : /without submitting a validated review report/);
@@ -343,9 +343,10 @@ async function setup(t: TestContext) {
 
     await rm(home, { recursive: true, force: true });
   });
-  await mockGitHub(t.mock, home);
+  const github = await startReviewGitHub(home, { title: "Change batch size", filePath, before: "1", after: content });
+  t.after(() => github[Symbol.asyncDispose]());
   const faux = configureModel(t.mock);
-  const options = { reviewId: generateReviewId(), githubToken: "synthetic-github-token", signal: AbortSignal.timeout(30_000) };
+  const options = { reviewId: generateReviewId(), ...github.options, signal: AbortSignal.timeout(30_000) };
   const start = () => runReview({ ...options, owner: "owner", repo: "example", prNumber: 1, systemPrompt: "Submit a report." });
 
   return { faux, options, start };
@@ -365,7 +366,7 @@ function configureModel(tracker: TestContext["mock"]) {
 }
 
 async function inspect(reviewId: ReviewId, githubToken: string) {
-  const saved = await ReviewConversation.open(reviewId, githubToken);
+  const saved = await ReviewConversation.open(reviewId, { githubToken });
 
   try {
     const { state, conversation } = saved;
@@ -383,54 +384,4 @@ async function inspect(reviewId: ReviewId, githubToken: string) {
   } finally {
     await saved.close();
   }
-}
-
-async function mockGitHub(tracker: TestContext["mock"], home: string) {
-  const repo = { name: "example", owner: { login: "owner" } };
-  const base = { repo, sha: "a".repeat(40) };
-  const head = { repo, sha: "b".repeat(40) };
-
-  const pr = {
-    number: 1, html_url: "https://github.com/owner/example/pull/1", title: "Change batch size", body: null,
-    base, head, changed_files: 1, additions: 1, deletions: 1,
-  };
-
-  const file = { filename: filePath, sha: "c".repeat(40), status: "modified", additions: 1, deletions: 1, changes: 2 };
-  const diff = `diff --git a/${filePath} b/${filePath}\n--- a/${filePath}\n+++ b/${filePath}\n@@ -1 +1 @@\n-1\n+${content}`;
-
-  await mkdir(join(home, "repo"));
-  await writeFile(join(home, "repo", filePath), content);
-  const archive = await create({ cwd: home, gzip: true }, ["repo"]).concat();
-  const api = "https://api.github.com/repos/owner/example";
-
-  tracker.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
-    const { origin, pathname } = new URL(url);
-    const endpoint = origin + decodeURIComponent(pathname);
-
-    if (options.method === "GET") {
-      if (endpoint === api + "/pulls/1") {
-        if (new Headers(options.headers).get("accept") === "application/vnd.github.diff") {
-          return new Response(diff, { headers: { "content-type": "application/vnd.github.diff; charset=utf-8" } });
-        }
-
-        return Response.json(pr);
-      }
-
-      if (endpoint === api + "/pulls/1/files") {
-        return Response.json([file]);
-      }
-
-      if (endpoint === api + "/compare/" + base.sha + "..." + head.sha) {
-        return Response.json({ merge_base_commit: { sha: base.sha } });
-      }
-
-      if (endpoint === api + "/tarball/" + head.sha) {
-        return new Response(new Uint8Array(archive), { headers: { "content-type": "application/gzip" } });
-      }
-    }
-
-    assert.fail("Unexpected HTTP request");
-  });
-
-  return pr;
 }

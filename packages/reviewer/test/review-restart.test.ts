@@ -10,11 +10,11 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { getCurrentSystemMessage } from "@earendil-works/pi-ai/utils/transcript";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { defineExtension, Harness, hook, ToolTask } from "@earendil-works/pi-durable";
-import { create } from "tar";
 import { generateReviewId, resumeReview, retryReview, reviewIdSchema, runReview, type ReviewId, type ReviewReport } from "../src/index.js";
 import { ReviewConversation } from "../src/conversation.js";
 import { getReviewPaths } from "../src/review-paths.js";
 import { ReviewDoc } from "../src/review-state.js";
+import { startReviewGitHub } from "./github.js";
 
 const report: ReviewReport = { summary: "The updated greeting is correct.", findings: [], limitations: "" };
 
@@ -121,27 +121,18 @@ async function runProcess(t: TestContext, mode: StartMode | ResumeMode | RetryMo
 async function runWorker(mode: StartMode | ResumeMode, reviewId: ReviewId) {
   assert.ok(process.send);
   assert.equal(homedir(), process.env.HOME);
-  const options = { reviewId, githubToken: "synthetic-github-token", signal: new AbortController().signal };
+
+  await using github = await startReviewGitHub(homedir(), {
+    title: mode === "preserve" ? "Different context" : "Update greeting",
+  });
+
+  const options = { reviewId, ...github.options, signal: new AbortController().signal };
 
   if (mode !== "start" && mode !== "start-before-report") {
     const continuing = mode === "continue" || mode === "preserve";
-    const counters = { downloads: 0, http: 0 };
     const model = mockModel(mode === "resume-offline" ? "unavailable" : "report");
     const { databasePath, snapshotPath } = getReviewPaths(reviewId);
 
-    mock.method(globalThis, "fetch", async (url: string) => {
-      counters.http++;
-
-      if (new URL(url).pathname.includes("/tarball/")) {
-        counters.downloads++;
-      }
-
-      if (mode !== "preserve") {
-        assert.fail("Unexpected HTTP request during resume");
-      }
-
-      return Response.json({ title: "Different context", base: { sha: "c".repeat(40) }, head: { sha: "d".repeat(40) } });
-    });
     assert.ok((await stat(databasePath)).isFile());
     assert.ok((await stat(snapshotPath)).isDirectory());
     const before = await readState(reviewId, options.githubToken);
@@ -179,7 +170,7 @@ async function runWorker(mode: StartMode | ResumeMode, reviewId: ReviewId) {
     assert.deepEqual(after.report, report);
     assert.equal(after.conversationId, before.conversationId);
     assert.deepEqual(after.rejections, before.rejections);
-    assert.equal(counters.http, 0);
+    assert.deepEqual(github.requests, []);
     assert.equal(model.state.callCount, continuing ? 1 : 0);
 
     if (continuing) {
@@ -190,15 +181,14 @@ async function runWorker(mode: StartMode | ResumeMode, reviewId: ReviewId) {
     }
 
     await assert.rejects(stat(snapshotPath), { code: "ENOENT" });
-    process.send({ result, calls: model.state.callCount, downloads: counters.downloads });
+    process.send({ result, calls: model.state.callCount, downloads: github.archiveRefs.length });
 
     return;
   }
 
-  const github = await mockGitHub();
   const model = mockModel(mode === "start" ? "report" : "read");
 
-  pauseAtTool(reviewId, mode, () => ({ calls: model.state.callCount, downloads: github.downloads }));
+  pauseAtTool(reviewId, mode, () => ({ calls: model.state.callCount, downloads: github.archiveRefs.length }));
   const result = await runReview({ ...options, owner: "owner", repo: "example", prNumber: 1, systemPrompt: originalPrompt });
 
   assert.fail(`Review returned before the crash: ${result.status}`);
@@ -217,9 +207,9 @@ async function runRetry(t: TestContext, mode: RetryMode) {
 async function runRetryWorker(mode: RetryMode, reviewId: ReviewId) {
   assert.ok(process.send);
   assert.equal(homedir(), process.env.HOME);
-  const github = await mockGitHub();
+  await using github = await startReviewGitHub(homedir());
   const model = mockModel(mode === "retry-error" ? "error" : "report");
-  const options = { reviewId, githubToken: "synthetic-github-token", signal: AbortSignal.timeout(30_000) };
+  const options = { reviewId, ...github.options, signal: AbortSignal.timeout(30_000) };
   const initial = await runReview({ ...options, owner: "owner", repo: "example", prNumber: 1, systemPrompt: originalPrompt });
   const firstCalls = model.state.callCount;
   const before = await readState(reviewId, options.githubToken);
@@ -252,7 +242,7 @@ async function runRetryWorker(mode: RetryMode, reviewId: ReviewId) {
     process.send({
       statuses: [initial.error.code, resumed.error.code, retried.status],
       callDeltas: [firstCalls, resumedCalls - firstCalls, retriedCalls - resumedCalls],
-      downloads: github.downloads,
+      downloads: github.archiveRefs.length,
     });
 
     return;
@@ -273,12 +263,12 @@ async function runRetryWorker(mode: RetryMode, reviewId: ReviewId) {
   process.send({
     statuses: [initial.status, retried.error.code, resumed.status],
     callDeltas: [firstCalls, retriedCalls - firstCalls, model.state.callCount - retriedCalls],
-    downloads: github.downloads,
+    downloads: github.archiveRefs.length,
   });
 }
 
 async function readState(reviewId: ReviewId, githubToken: string) {
-  const review = await ReviewConversation.open(reviewId, githubToken);
+  const review = await ReviewConversation.open(reviewId, { githubToken });
 
   try {
     return {
@@ -372,58 +362,4 @@ function mockModel(mode: "report" | "read" | "unavailable" | "error") {
   }]);
 
   return observation;
-}
-
-async function mockGitHub() {
-  const repo = { name: "example", owner: { login: "owner" } };
-  const base = { repo, sha: "a".repeat(40) };
-  const head = { repo, sha: "b".repeat(40) };
-
-  const pr = {
-    number: 1, html_url: "https://github.com/owner/example/pull/1", title: "Update greeting", body: null,
-    base, head, changed_files: 1, additions: 1, deletions: 1,
-  };
-
-  const file = { filename: "greeting.txt", sha: head.sha, status: "modified", additions: 1, deletions: 1, changes: 2 };
-  const diff = "diff --git a/greeting.txt b/greeting.txt\n--- a/greeting.txt\n+++ b/greeting.txt\n@@ -1 +1 @@\n-Hi\n+Hello\n";
-
-  await mkdir(join(homedir(), "repo"));
-  await writeFile(join(homedir(), "repo", file.filename), "Hello\n");
-  const archive = await create({ cwd: homedir(), gzip: true }, ["repo"]).concat();
-  const api = "https://api.github.com/repos/owner/example";
-
-  const counters = { downloads: 0 };
-
-  mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
-    const { origin, pathname } = new URL(url);
-    const endpoint = origin + decodeURIComponent(pathname);
-
-    assert.equal(options.method, "GET");
-
-    if (endpoint === api + "/pulls/1") {
-      if (new Headers(options.headers).get("accept") === "application/vnd.github.diff") {
-        return new Response(diff, { headers: { "content-type": "application/vnd.github.diff; charset=utf-8" } });
-      }
-
-      return Response.json(pr);
-    }
-
-    if (endpoint === api + "/pulls/1/files") {
-      return Response.json([file]);
-    }
-
-    if (endpoint === api + "/compare/" + base.sha + "..." + head.sha) {
-      return Response.json({ merge_base_commit: { sha: base.sha } });
-    }
-
-    if (endpoint === api + "/tarball/" + head.sha) {
-      counters.downloads++;
-
-      return new Response(new Uint8Array(archive), { headers: { "content-type": "application/gzip" } });
-    }
-
-    assert.fail("Unexpected HTTP request");
-  });
-
-  return counters;
 }

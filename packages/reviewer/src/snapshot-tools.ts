@@ -8,7 +8,7 @@ import { Type } from "@earendil-works/pi-ai";
 import { defineTool } from "@earendil-works/pi-durable";
 import { rgPath } from "@vscode/ripgrep";
 import { z } from "zod";
-import { getRepositoryFileText, MAX_REPOSITORY_FILE_BYTES } from "./github.js";
+import { getRepositoryFileText, type GitHubOptions, MAX_REPOSITORY_FILE_BYTES } from "./github.js";
 import type { ReviewInput } from "./review-state.js";
 
 const ripgrepEventSchema = z.object({
@@ -102,7 +102,7 @@ export function createSnapshotSearchTool(snapshotPath: string) {
 
 export function createMergeBaseReadTool(
   input: Pick<ReviewInput, "owner" | "repo" | "mergeBaseSha">,
-  githubToken: string,
+  github: GitHubOptions,
 ) {
   return defineTool({
     name: "read_merge_base_file",
@@ -120,7 +120,7 @@ export function createMergeBaseReadTool(
     },
     execute: async ({ filePath }, _api, context) => {
       const text = await getRepositoryFileText({
-        token: githubToken,
+        github,
         owner: input.owner,
         repo: input.repo,
         filePath,

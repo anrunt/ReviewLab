@@ -27,6 +27,7 @@ import { getReviewPaths, type ReviewId } from "./review-paths.js";
 import { createSubmitReviewReportTool, isReportRejectionCode } from "./review-report-tool.js";
 import { ReviewDoc, reviewProgressSchema, setReviewProgress, type ReviewInput, type ReviewState } from "./review-state.js";
 import { ensureSnapshotAvailable, SnapshotError } from "./snapshot.js";
+import type { GitHubOptions } from "./github.js";
 import { createMergeBaseReadTool, createSnapshotListTool, createSnapshotReadTool, createSnapshotSearchTool } from "./snapshot-tools.js";
 
 const MODEL = { provider: "openai", modelId: "gpt-6.1-sol" };
@@ -56,10 +57,10 @@ export class ReviewConversation {
     readonly state: Readonly<ReviewState> & { readonly input: ReviewInput },
     private readonly resources: Awaited<ReturnType<typeof openConversationHarness>>,
     private readonly modelAccess: { current?: Models },
-    private readonly githubToken: string,
+    private readonly github: GitHubOptions,
   ) {}
 
-  static async create(reviewId: ReviewId, input: ReviewInput, githubToken: string, signal: AbortSignal) {
+  static async create(reviewId: ReviewId, input: ReviewInput, github: GitHubOptions, signal: AbortSignal) {
     const models = await getReviewModels(signal);
     const resources = await openConversationHarness(reviewId, "create", models);
     const { harness, context } = resources;
@@ -76,7 +77,7 @@ export class ReviewConversation {
 
       const state = await readReviewState(conversation, harness, context);
 
-      return new ReviewConversation(reviewId, conversation, state, resources, { current: models }, githubToken);
+      return new ReviewConversation(reviewId, conversation, state, resources, { current: models }, github);
     } catch (error) {
       await resources.close();
 
@@ -88,7 +89,7 @@ export class ReviewConversation {
     }
   }
 
-  static async open(reviewId: ReviewId, githubToken: string) {
+  static async open(reviewId: ReviewId, github: GitHubOptions) {
     const emptyModels = createModels();
     const modelAccess: { current?: Models } = {};
     const resources = await openConversationHarness(reviewId, "resume", () => modelAccess.current ?? emptyModels);
@@ -103,7 +104,7 @@ export class ReviewConversation {
 
       const state = await readReviewState(conversation, harness, context);
 
-      return new ReviewConversation(reviewId, conversation, state, resources, modelAccess, githubToken);
+      return new ReviewConversation(reviewId, conversation, state, resources, modelAccess, github);
     } catch (error) {
       await resources.close();
 
@@ -253,7 +254,7 @@ export class ReviewConversation {
         this.modelAccess.current = await getReviewModels(analysis.signal);
       }
 
-      await configureReviewTools(this.conversation, registry, this.state.input, snapshotPath, this.githubToken, analysis.context);
+      await configureReviewTools(this.conversation, registry, this.state.input, snapshotPath, this.github, analysis.context);
     } catch (error) {
       analysis.throwIfCancelled();
 
@@ -648,14 +649,14 @@ async function configureReviewTools(
   registry: Registry,
   input: ReviewInput,
   snapshotPath: string,
-  githubToken: string,
+  github: GitHubOptions,
   context: Context,
 ) {
   const tools = [
     createSnapshotReadTool(snapshotPath),
     createSnapshotListTool(snapshotPath),
     createSnapshotSearchTool(snapshotPath),
-    createMergeBaseReadTool(input, githubToken),
+    createMergeBaseReadTool(input, github),
     createSubmitReviewReportTool(snapshotPath),
   ];
 

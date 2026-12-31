@@ -2,6 +2,11 @@ import { Octokit, RequestError } from 'octokit';
 import { z } from 'zod';
 import { getFilePatches } from './review-patch.js';
 
+export type GitHubOptions = {
+  githubToken: string;
+  githubApiBaseUrl?: string;
+};
+
 export const MAX_FILES = 200;
 
 export const MAX_REPOSITORY_FILE_BYTES = 1024 * 1024;
@@ -63,19 +68,19 @@ const pullRequestFilesSchema = z.array(pullRequestFileSchema);
 type PullRequestFile = z.infer<typeof pullRequestFileSchema> & { patch?: string };
 
 export async function getPullRequest({
-  token,
+  github,
   owner,
   repo,
   prNumber,
   signal,
 }: {
-  token: string;
+  github: GitHubOptions;
   owner: string;
   repo: string;
   prNumber: number;
   signal: AbortSignal;
 }) {
-  const octokit = createGitHubClient(token, signal);
+  const octokit = createGitHubClient(github, signal);
 
   const response = await octokit.rest.pulls.get({
     owner,
@@ -87,21 +92,21 @@ export async function getPullRequest({
 }
 
 export async function getMergeBaseSha({
-  token,
+  github,
   owner,
   repo,
   baseSha,
   headSha,
   signal,
 }: {
-  token: string;
+  github: GitHubOptions;
   owner: string;
   repo: string;
   baseSha: string;
   headSha: string;
   signal: AbortSignal;
 }) {
-  const octokit = createGitHubClient(token, signal);
+  const octokit = createGitHubClient(github, signal);
 
   const response = await octokit.rest.repos.compareCommitsWithBasehead({
     owner,
@@ -114,14 +119,14 @@ export async function getMergeBaseSha({
 }
 
 export async function getRepositoryFileText({
-  token,
+  github,
   owner,
   repo,
   filePath,
   ref,
   signal,
 }: {
-  token: string;
+  github: GitHubOptions;
   owner: string;
   repo: string;
   filePath: string;
@@ -142,7 +147,7 @@ export async function getRepositoryFileText({
     throw new Error('A commit SHA is required to read a repository file.');
   }
 
-  const octokit = createGitHubClient(token, signal);
+  const octokit = createGitHubClient(github, signal);
 
   let responseData: unknown;
 
@@ -191,19 +196,19 @@ export async function getRepositoryFileText({
 }
 
 export async function getPullRequestFiles({
-  token,
+  github,
   owner,
   repo,
   pullRequest,
   signal,
 }: {
-  token: string;
+  github: GitHubOptions;
   owner: string;
   repo: string;
   pullRequest: z.infer<typeof pullRequestSchema>;
   signal: AbortSignal;
 }) {
-  const octokit = createGitHubClient(token, signal);
+  const octokit = createGitHubClient(github, signal);
 
   const files: PullRequestFile[] = [];
   checkInputSize(JSON.stringify({ pullRequest, files }));
@@ -259,9 +264,10 @@ export async function getPullRequestFiles({
   return files;
 }
 
-export function createGitHubClient(token: string, signal?: AbortSignal) {
+export function createGitHubClient(github: GitHubOptions, signal?: AbortSignal) {
   return new Octokit({
-    auth: token,
+    auth: github.githubToken,
+    baseUrl: github.githubApiBaseUrl,
     request: { signal },
     throttle: {
       onRateLimit: () => false,

@@ -9,12 +9,12 @@ export async function retryReview(options: ReviewOptions): Promise<ReviewResult>
     return invalid;
   }
 
-  const { reviewId, githubToken, signal } = options;
+  const { reviewId, signal } = options;
   let review: ReviewConversation | undefined;
   let result: ReviewResult;
 
   try {
-    review = await ReviewConversation.open(reviewId, githubToken);
+    review = await ReviewConversation.open(reviewId, options);
     signal.throwIfAborted();
 
     if (review.state.report) {

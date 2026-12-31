@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { test, type TestContext } from "node:test";
-import { ReviewConversation } from "../src/conversation.js";
+import { test } from "node:test";
 import { generateReviewId } from "../src/review-paths.js";
-import type { ReviewInput } from "../src/review-state.js";
-import { runReview } from "../src/run-review.js";
+import { prepareReviewInput, runReview } from "../src/run-review.js";
+import { startGitHub } from "./github.js";
 
 const script = { filename: "deploy.sh", sha: null, status: "modified", additions: 0, deletions: 0, changes: 0 };
 
@@ -13,19 +12,19 @@ const binary = "diff --git a/logo.png b/logo.png\nindex 1234567..7654321 100644\
 
 const image = { ...script, filename: "logo.png", sha: "b".repeat(40) };
 
-test("accepts multiple null file SHAs and maps raw sections by path, not list order", async (t) => {
+test("accepts multiple null file SHAs and maps raw sections by path, not list order", async () => {
   const other = mode.replaceAll("deploy.sh", "other script.sh");
   const files = [script, { ...script, filename: "other script.sh", patch: "" }];
-  const input = await prepare(t, files, other + mode);
+  const input = await prepare(files, other + mode);
 
   assert.deepEqual(input.files, [{ ...script, patch: mode }, { ...files[1], patch: other }]);
 });
 
-test("keeps mode and content together, replacing the listFiles hunk and skipping binary content", async (t) => {
+test("keeps mode and content together, replacing the listFiles hunk and skipping binary content", async () => {
   const hunk = "@@ -1 +1 @@\n-before\n+after\n";
   const diff = mode + "index 1234567..7654321\n--- a/deploy.sh\n+++ b/deploy.sh\n" + hunk;
   const file = { ...script, sha: "a".repeat(40), additions: 1, deletions: 1, changes: 2, patch: hunk };
-  const input = await prepare(t, [image, file, { ...script, filename: "missing" }], diff + binary);
+  const input = await prepare([image, file, { ...script, filename: "missing" }], diff + binary);
 
   const [binaryFile, changedFile, missingPatchFile] = input.files;
 
@@ -35,10 +34,10 @@ test("keeps mode and content together, replacing the listFiles hunk and skipping
   assert.equal(missingPatchFile.patch, undefined);
 });
 
-test("matches a rename by the new path even when Git quotes UTF-8 bytes", async (t) => {
+test("matches a rename by the new path even when Git quotes UTF-8 bytes", async () => {
   const file = { ...script, filename: "café.sh", status: "renamed", previous_filename: "deploy.sh" };
   const diff = 'diff --git a/deploy.sh "b/caf\\303\\251.sh"\nsimilarity index 100%\nrename from deploy.sh\nrename to "caf\\303\\251.sh"\n';
-  const input = await prepare(t, [file], diff);
+  const input = await prepare([file], diff);
 
   const [reviewedFile] = input.files;
 
@@ -46,13 +45,13 @@ test("matches a rename by the new path even when Git quotes UTF-8 bytes", async 
   assert.equal(reviewedFile.patch, diff);
 });
 
-test("rejects a binary-only PR before creating a conversation", async (t) => {
-  await assert.rejects(prepare(t, [image], binary), /No reviewable changes/);
+test("rejects a binary-only PR before creating a conversation", async () => {
+  await expectInvalid(/No reviewable changes/, [image], binary);
 });
 
-test("keeps a mode change even when the file content is binary", async (t) => {
+test("keeps a mode change even when the file content is binary", async () => {
   const diff = mode + "index 1234567..7654321\nBinary files a/deploy.sh and b/deploy.sh differ\n";
-  const input = await prepare(t, [script], diff);
+  const input = await prepare([script], diff);
 
   const [reviewedFile] = input.files;
 
@@ -60,15 +59,15 @@ test("keeps a mode change even when the file content is binary", async (t) => {
   assert.equal(reviewedFile.patch, diff);
 });
 
-test("does not treat an index line alone as a reviewable change", async (t) => {
+test("does not treat an index line alone as a reviewable change", async () => {
   const diff = "diff --git a/deploy.sh b/deploy.sh\nindex 1234567..7654321 100644\n";
 
-  await assert.rejects(prepare(t, [script], diff), /No reviewable changes/);
+  await expectInvalid(/No reviewable changes/, [script], diff);
 });
 
-test("keeps a text change without a trailing newline exactly as received", async (t) => {
+test("keeps a text change without a trailing newline exactly as received", async () => {
   const diff = "diff --git a/deploy.sh b/deploy.sh\n--- a/deploy.sh\n+++ b/deploy.sh\n@@ -1 +1 @@\n-x\n+diff --git a/y b/y";
-  const input = await prepare(t, [script], diff);
+  const input = await prepare([script], diff);
 
   const [reviewedFile] = input.files;
 
@@ -76,78 +75,79 @@ test("keeps a text change without a trailing newline exactly as received", async
   assert.equal(reviewedFile.patch, diff);
 });
 
-test("rejects an empty diff even when listFiles reports a changed path", async (t) => {
-  await assert.rejects(prepare(t, [script], ""), /No reviewable changes/);
+test("rejects an empty diff even when listFiles reports a changed path", async () => {
+  await expectInvalid(/No reviewable changes/, [script], "");
 });
 
-test("rejects a changed head after downloading the diff", async (t) => {
-  await assert.rejects(prepare(t, [script], mode, "c".repeat(40)), /Pull request changed/);
+test("input:changed-head", async () => {
+  await expectInvalid(/Pull request changed/, [script], mode, "c".repeat(40));
 });
 
-test("still requires a valid commit SHA", async (t) => {
-  await assert.rejects(prepare(t, [script], mode, null), /head.sha/);
+test("still requires a valid commit SHA", async () => {
+  await expectInvalid(/head\.sha/, [script], mode, null);
 });
 
-test("enforces 512 KiB on the serialized input including raw patches", async (t) => {
+test("enforces 512 KiB on the serialized input including raw patches", async () => {
   const diff = mode + "--- a/deploy.sh\n+++ b/deploy.sh\n@@ -1 +1 @@\n-old\n+" + '"'.repeat(270000) + "\n";
 
-  await assert.rejects(prepare(t, [script], diff), /512 KiB/);
+  await expectInvalid(/512 KiB/, [script], diff);
 });
 
-async function prepare(t: TestContext, files: unknown[], diff: string, finalHead: string | null = "b".repeat(40)) {
-  const repo = { name: "example", owner: { login: "owner" } };
-  const base = { repo, sha: "a".repeat(40) };
+for (const count of [101, 200]) {
+  test(`input:paginate-${count}`, async (t) => {
+    const files = Array.from({ length: count }, (_, i) => ({ ...script, filename: `script-${i}.sh` }));
+    const last = `script-${count - 1}.sh`;
+    const diff = mode.replaceAll("deploy.sh", last);
+    await using github = await startGitHub({ files, diff });
+    const input = await prepareReviewInput(options(github));
 
-  const pr = {
-    number: 1, html_url: "https://github.com/owner/example/pull/1", title: "PR", body: null,
-    base, head: { repo, sha: "b".repeat(40) }, changed_files: files.length, additions: 0, deletions: 0,
+    assert.deepEqual(github.pages, [1, 2]);
+    assert.deepEqual(input.files.map(file => file.filename), files.map(file => file.filename));
+    assert.equal(input.files.at(-1)?.patch, diff);
+    t.diagnostic(`Fetched ${input.files.length} files across ${github.pages.length} pages. Last patch matches ${last}.`);
+  });
+}
+
+test("input:reject-201", async () => {
+  await using github = await startGitHub({ files: Array(201).fill(script), diff: mode });
+  const result = await runReview(options(github));
+
+  assert.equal(result.status, "failed");
+  assert.equal(result.error.code, "INVALID_REVIEW_INPUT");
+  assert.match(result.error.message, /201 files, maximum 200/);
+  assert.deepEqual(github.requests, ["/repos/owner/example/pulls/1"]);
+});
+
+for (const denied of ["access", "rate-limit"] as const) {
+  test(`input:denied-${denied}`, async () => {
+    await using github = await startGitHub({ files: [script], diff: mode, denied });
+    const result = await runReview(options(github));
+
+    assert.equal(result.status, "failed");
+    assert.equal(result.error.code, denied === "access" ? "GITHUB_FAILED" : "GITHUB_RATE_LIMIT");
+    assert.match(result.error.message, denied === "access" ? /denied access/ : /rate limit/i);
+    assert.deepEqual(github.requests, ["/repos/owner/example/pulls/1"]);
+  });
+}
+
+async function expectInvalid(message: RegExp, files: unknown[], diff: string, finalHead?: string | null) {
+  await using github = await startGitHub({ files, diff, finalHead });
+  const result = await runReview(options(github));
+
+  assert.equal(result.status, "failed");
+  assert.equal(result.error.code, "INVALID_REVIEW_INPUT");
+  assert.match(result.error.message, message);
+}
+
+async function prepare(files: unknown[], diff: string) {
+  await using github = await startGitHub({ files, diff });
+
+  return await prepareReviewInput(options(github));
+}
+
+function options(github: Awaited<ReturnType<typeof startGitHub>>) {
+  return {
+    ...github.options, owner: "owner", repo: "example", prNumber: 1,
+    reviewId: generateReviewId(), systemPrompt: "", signal: AbortSignal.timeout(15_000),
   };
-
-  let fetchedDiff = false;
-
-  t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
-    const path = new URL(url).pathname;
-
-    if (path.endsWith("/files")) {
-      return Response.json(files);
-    }
-
-    if (path.includes("/compare/")) {
-      return Response.json({ merge_base_commit: { sha: base.sha } });
-    }
-
-    assert.ok(path.endsWith("/pulls/1"));
-
-    if (new Headers(options.headers).get("accept") === "application/vnd.github.diff") {
-      fetchedDiff = true;
-
-      return new Response(diff, { headers: { "content-type": "application/vnd.github.diff; charset=utf-8" } });
-    }
-
-    return Response.json(fetchedDiff ? { ...pr, head: { repo, sha: finalHead } } : pr);
-  });
-
-  const controller = new AbortController();
-  let captured: ReviewInput | undefined;
-
-  t.mock.method(ReviewConversation, "create", async (_id: string, input: ReviewInput) => {
-    captured = input;
-    controller.abort();
-    throw controller.signal.reason;
-  });
-
-  const result = await runReview({
-    owner: repo.owner.login, repo: repo.name, prNumber: pr.number,
-    reviewId: generateReviewId(), githubToken: "test", systemPrompt: "", signal: controller.signal,
-  });
-
-  if (result.status === "failed") {
-    assert.equal(result.error.code, "INVALID_REVIEW_INPUT");
-
-    throw new Error(result.error.message);
-  }
-
-  assert.ok(captured);
-
-  return captured;
 }
