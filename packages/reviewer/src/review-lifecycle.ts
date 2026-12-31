@@ -1,15 +1,15 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { OpenAILoginRequiredError } from "./auth.js";
 import { ConversationError, ConversationInterruptedError, ModelError, RetryNotAllowedError, type ReviewConversation } from "./conversation.js";
+import type { GitHubOptions } from "./github.js";
 import type { ReviewId } from "./review-paths.js";
 import type { ReviewReport } from "./review-report.js";
 import type { ReviewError, ReviewResult, ReviewWarning } from "./review-result.js";
 import { ReviewDoc, reviewProgressSchema, setReviewProgress, type ReviewInput } from "./review-state.js";
 import { downloadSnapshot, removeSnapshot, SnapshotError } from "./snapshot.js";
 
-export type ReviewOptions = {
+export type ReviewOptions = GitHubOptions & {
   reviewId: ReviewId;
-  githubToken: string;
   signal: AbortSignal;
 };
 
@@ -23,12 +23,13 @@ export function validateReviewOptions({ reviewId, githubToken, signal }: ReviewO
   }
 }
 
-export async function prepareReviewSnapshot(review: ReviewConversation, githubToken: string, signal: AbortSignal) {
+export async function prepareReviewSnapshot(review: ReviewConversation, options: ReviewOptions) {
+  const { signal } = options;
   const { conversation, state: { input } } = review;
   let snapshotError: string | null = null;
 
   try {
-    await downloadSnapshot(review.id, input.owner, input.repo, input.pullRequest.head.sha, githubToken, signal);
+    await downloadSnapshot(review.id, input.owner, input.repo, input.pullRequest.head.sha, options, signal);
   } catch {
     signal.throwIfAborted();
     snapshotError = "Failed to prepare the repository snapshot. Check GitHub access, connectivity, application data directory permissions and available disk space.";

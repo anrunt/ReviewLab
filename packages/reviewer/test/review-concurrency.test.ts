@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { on, once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test, type TestContext } from "node:test";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { create } from "tar";
 import { generateReviewId, resumeReview, reviewIdSchema, runReview, type ReviewId, type ReviewReport } from "../src/index.js";
 import { getReviewPaths } from "../src/review-paths.js";
+import { startReviewGitHub } from "./github.js";
 
 type Mode = "hold" | "resume" | "locked" | "cancel-analysis" | "cancel-snapshot" | "timeout";
 
@@ -180,9 +180,20 @@ function startWorker(t: TestContext, home: string, mode: Mode, reviewId: ReviewI
 
 async function runWorker(mode: Mode, reviewId: ReviewId) {
   const controller = new AbortController();
-  const evidence = { httpAborted: false };
+  let disconnected: Promise<unknown> | undefined;
+
+  await using github = await startReviewGitHub(homedir(), {
+    repo: `example-${reviewId}`,
+    title: reviewId,
+    after: `${reviewId}\n`,
+    serveArchive: mode === "cancel-snapshot" ? response => {
+      disconnected = once(response, "close", { signal: AbortSignal.timeout(5000) });
+      emit({ event: "snapshot-started", reviewId });
+    } : undefined,
+  });
+
   const report: ReviewReport = { summary: reviewId, findings: [], limitations: "" };
-  const options = { reviewId, githubToken: "synthetic-github-token", signal: controller.signal };
+  const options = { reviewId, ...github.options, signal: controller.signal };
   const timeouts: AbortController[] = [];
 
   if (mode === "timeout") {
@@ -218,12 +229,6 @@ async function runWorker(mode: Mode, reviewId: ReviewId) {
 
   const faux = mockModel(mode, reviewId, report);
 
-  if (mode === "locked") {
-    mock.method(globalThis, "fetch", async () => assert.fail("Unexpected HTTP request while review is locked"));
-  } else {
-    await mockGitHub(reviewId, mode, evidence);
-  }
-
   const result = mode === "resume" || mode === "locked"
     ? await resumeReview(options)
     : await runReview({ ...options, owner: "owner", repo: `example-${reviewId}`, prNumber: 1, systemPrompt: "Submit a report." });
@@ -234,6 +239,7 @@ async function runWorker(mode: Mode, reviewId: ReviewId) {
 
   switch (mode) {
     case "locked":
+      assert.deepEqual(github.requests, []);
       assert.equal(faux.state.callCount, 0);
       assert.equal(result.status, "failed");
       assert.match(result.error.message, /already running/);
@@ -249,7 +255,8 @@ async function runWorker(mode: Mode, reviewId: ReviewId) {
       break;
 
     case "cancel-snapshot":
-      assert.ok(evidence.httpAborted);
+      assert.ok(disconnected);
+      await disconnected;
       assert.equal(faux.state.callCount, 0);
       assert.equal(result.status, "interrupted");
       emit({ event: "aborted", reviewId });
@@ -329,60 +336,4 @@ function abortableGate(signal: AbortSignal, allowRelease: boolean, aborted: () =
 function emit(message: { event: string; reviewId: ReviewId }) {
   assert.ok(process.send);
   process.send(message);
-}
-
-async function mockGitHub(reviewId: ReviewId, mode: Mode, evidence: { httpAborted: boolean }) {
-  const repo = { name: `example-${reviewId}`, owner: { login: "owner" } };
-  const base = { repo, sha: "a".repeat(40) };
-  const head = { repo, sha: "b".repeat(40) };
-
-  const pr = {
-    number: 1, html_url: `https://github.com/owner/${repo.name}/pull/1`, title: reviewId, body: null,
-    base, head, changed_files: 1, additions: 1, deletions: 1,
-  };
-
-  const file = { filename: "greeting.txt", sha: head.sha, status: "modified", additions: 1, deletions: 1, changes: 2 };
-  const diff = "diff --git a/greeting.txt b/greeting.txt\n--- a/greeting.txt\n+++ b/greeting.txt\n@@ -1 +1 @@\n-Hi\n+Hello\n";
-
-  await mkdir(join(homedir(), repo.name), { recursive: true });
-  await writeFile(join(homedir(), repo.name, file.filename), `${reviewId}\n`);
-  const archive = await create({ cwd: homedir(), gzip: true }, [repo.name]).concat();
-  const api = `https://api.github.com/repos/owner/${repo.name}`;
-
-  mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
-    const { origin, pathname } = new URL(url);
-    const endpoint = origin + decodeURIComponent(pathname);
-
-    assert.equal(options.method, "GET");
-
-    if (endpoint === api + "/pulls/1") {
-      if (new Headers(options.headers).get("accept") === "application/vnd.github.diff") {
-        return new Response(diff, { headers: { "content-type": "application/vnd.github.diff; charset=utf-8" } });
-      }
-
-      return Response.json(pr);
-    }
-
-    if (endpoint === api + "/pulls/1/files") {
-      return Response.json([file]);
-    }
-
-    if (endpoint === api + "/compare/" + base.sha + "..." + head.sha) {
-      return Response.json({ merge_base_commit: { sha: base.sha } });
-    }
-
-    if (endpoint === api + "/tarball/" + head.sha) {
-      if (mode === "cancel-snapshot") {
-        assert.ok(options.signal);
-        const pending = abortableGate(options.signal, false, () => { evidence.httpAborted = true; });
-
-        emit({ event: "snapshot-started", reviewId });
-        await pending;
-      }
-
-      return new Response(new Uint8Array(archive), { headers: { "content-type": "application/gzip" } });
-    }
-
-    assert.fail("Unexpected HTTP request");
-  });
 }

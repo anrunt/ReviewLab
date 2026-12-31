@@ -16,5 +16,8 @@
     "octokit": "^5.0.5",
     "tar": "^7.5.23",
     "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "undici": "8.10.2"
   }
 }

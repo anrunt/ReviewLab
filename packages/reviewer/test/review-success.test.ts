@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -9,10 +9,10 @@ import type { Message } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { ToolResultEntry } from "@earendil-works/pi-durable";
-import { create } from "tar";
 import { ReviewConversation } from "../src/conversation.js";
 import { generateReviewId, resumeReview, runReview, type ReviewReport } from "../src/index.js";
 import { getReviewPaths } from "../src/review-paths.js";
+import { startReviewGitHub } from "./github.js";
 
 const filePath = "limit.txt";
 
@@ -46,10 +46,10 @@ test("review:success", async (t) => {
   process.env.HOME = home;
   assert.ok(homedir() === home, "Review must use the isolated home directory");
 
-  const pullRequest = await mockGitHub(t, home);
+  await using github = await startReviewGitHub(home, { title: "Change batch size", filePath, before: "1", after: content });
   const model = mockModel(t);
   const reviewId = generateReviewId();
-  const options = { reviewId, githubToken: "synthetic-github-token", signal: AbortSignal.timeout(30_000) };
+  const options = { reviewId, ...github.options, signal: AbortSignal.timeout(30_000) };
   const systemPrompt = "Read the changed file and submit a report.";
   const result = await runReview({ ...options, owner: "owner", repo: "example", prNumber: 1, systemPrompt });
 
@@ -73,10 +73,10 @@ test("review:success", async (t) => {
   assert.ok(isDeepStrictEqual(result.report, report), "runReview must return the submitted report unchanged");
   await assert.rejects(stat(getReviewPaths(reviewId).snapshotPath), { code: "ENOENT" }, "Completion must remove the snapshot");
 
-  const saved = await ReviewConversation.open(reviewId, options.githubToken);
+  const saved = await ReviewConversation.open(reviewId, options);
 
   try {
-    assert.ok(isDeepStrictEqual(saved.state.input.pullRequest, pullRequest), "Reopening must preserve the pull request");
+    assert.ok(isDeepStrictEqual(saved.state.input.pullRequest, github.pr), "Reopening must preserve the pull request");
     assert.ok(saved.state.input.systemPrompt === systemPrompt, "Reopening must preserve the system prompt");
     const entryId = saved.state.reportToolResultId;
 
@@ -101,59 +101,6 @@ test("review:success", async (t) => {
   );
   assert.ok(isDeepStrictEqual(resumed, result), "resumeReview must return the same completed review, report and warnings");
 });
-
-async function mockGitHub(t: TestContext, home: string) {
-  const repo = { name: "example", owner: { login: "owner" } };
-  const base = { repo, sha: "a".repeat(40) };
-  const head = { repo, sha: "b".repeat(40) };
-
-  const pr = {
-    number: 1, html_url: "https://github.com/owner/example/pull/1", title: "Change batch size", body: null,
-    base, head, changed_files: 1, additions: 1, deletions: 1,
-  };
-
-  const file = { filename: filePath, sha: "c".repeat(40), status: "modified", additions: 1, deletions: 1, changes: 2 };
-  const diff = `diff --git a/${filePath} b/${filePath}\n--- a/${filePath}\n+++ b/${filePath}\n@@ -1 +1 @@\n-1\n+${content}`;
-
-  await mkdir(join(home, "repo"));
-  await writeFile(join(home, "repo", filePath), content);
-  const archive = await create({ cwd: home, gzip: true }, ["repo"]).concat();
-  const api = "https://api.github.com/repos/owner/example";
-  let unexpectedRequests = 0;
-
-  t.after(() => assert.equal(unexpectedRequests, 0, "All HTTP requests must match the scripted GitHub endpoints"));
-  t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
-    const { origin, pathname } = new URL(url);
-    const endpoint = origin + decodeURIComponent(pathname);
-
-    if (options.method === "GET") {
-      if (endpoint === api + "/pulls/1") {
-        if (new Headers(options.headers).get("accept") === "application/vnd.github.diff") {
-          return new Response(diff, { headers: { "content-type": "application/vnd.github.diff; charset=utf-8" } });
-        }
-
-        return Response.json(pr);
-      }
-
-      if (endpoint === api + "/pulls/1/files") {
-        return Response.json([file]);
-      }
-
-      if (endpoint === api + "/compare/" + base.sha + "..." + head.sha) {
-        return Response.json({ merge_base_commit: { sha: base.sha } });
-      }
-
-      if (endpoint === api + "/tarball/" + head.sha) {
-        return new Response(new Uint8Array(archive), { headers: { "content-type": "application/gzip" } });
-      }
-    }
-
-    unexpectedRequests++;
-    throw new Error("Unexpected HTTP request");
-  });
-
-  return pr;
-}
 
 function mockModel(t: TestContext) {
   const faux = fauxProvider({ provider: "openai", models: [{ id: "gpt-6.1-sol", reasoning: true }] });

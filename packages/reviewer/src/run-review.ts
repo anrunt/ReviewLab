@@ -21,7 +21,7 @@ export async function runReview(options: RunReviewOptions): Promise<ReviewResult
     return invalid;
   }
 
-  const { reviewId, githubToken, signal } = options;
+  const { reviewId, signal } = options;
   let input: ReviewInput;
 
   try {
@@ -39,9 +39,9 @@ export async function runReview(options: RunReviewOptions): Promise<ReviewResult
 
   try {
     signal.throwIfAborted();
-    review = await ReviewConversation.create(reviewId, input, githubToken, signal);
+    review = await ReviewConversation.create(reviewId, input, options, signal);
     signal.throwIfAborted();
-    await prepareReviewSnapshot(review, githubToken, signal);
+    await prepareReviewSnapshot(review, options);
     signal.throwIfAborted();
 
     const report = await review.startAnalysis(signal);
@@ -54,16 +54,16 @@ export async function runReview(options: RunReviewOptions): Promise<ReviewResult
   return closeReview(review, result);
 }
 
-async function prepareReviewInput(options: RunReviewOptions): Promise<ReviewInput> {
-  const { owner, repo, prNumber, githubToken, systemPrompt, signal } = options;
-  const request = { token: githubToken, owner, repo, prNumber, signal };
+export async function prepareReviewInput(options: RunReviewOptions): Promise<ReviewInput> {
+  const { owner, repo, prNumber, systemPrompt, signal } = options;
+  const request = { github: options, owner, repo, prNumber, signal };
   const pullRequest = await getPullRequest(request);
 
   if (pullRequest.changed_files > MAX_FILES) {
     throw new ReviewInputError(`Pull request exceeds the file limit: ${pullRequest.changed_files} files, maximum ${MAX_FILES}. Review aborted.`);
   }
 
-  const files = await getPullRequestFiles({ token: githubToken, owner, repo, pullRequest, signal });
+  const files = await getPullRequestFiles({ github: options, owner, repo, pullRequest, signal });
   const pullRequestAfter = await getPullRequest(request);
 
   if (
@@ -82,7 +82,7 @@ async function prepareReviewInput(options: RunReviewOptions): Promise<ReviewInpu
   }
 
   const mergeBaseSha = await getMergeBaseSha({
-    token: githubToken,
+    github: options,
     owner,
     repo,
     baseSha: pullRequest.base.sha,

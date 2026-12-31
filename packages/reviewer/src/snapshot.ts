@@ -2,13 +2,13 @@ import { access, constants, lstat, mkdir, rm } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { extract } from "tar";
-import { createGitHubClient } from "./github.js";
+import { createGitHubClient, type GitHubOptions } from "./github.js";
 import { getReviewPaths, type ReviewId } from "./review-paths.js";
 
 export class SnapshotError extends Error {}
 
-export async function downloadSnapshot(reviewId: ReviewId, owner: string, repo: string, head_sha: string, token: string, signal: AbortSignal) {
-  const octokit = createGitHubClient(token, signal);
+export async function downloadSnapshot(reviewId: ReviewId, owner: string, repo: string, head_sha: string, github: GitHubOptions, signal: AbortSignal) {
+  const octokit = createGitHubClient(github, signal);
 
   const { snapshotPath } = getReviewPaths(reviewId);
 

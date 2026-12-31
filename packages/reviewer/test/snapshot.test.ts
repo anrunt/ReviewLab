@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer, type ServerResponse } from "node:http";
 import fs from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -15,14 +17,13 @@ import { ReviewConversation } from "../src/conversation.js";
 import { generateReviewId, resumeReview, runReview } from "../src/index.js";
 import { getReviewPaths } from "../src/review-paths.js";
 import { ReviewDoc, setReviewProgress } from "../src/review-state.js";
+import { startGitHub } from "./github.js";
 
 const headText = "needle first\nsecond\nlast needle\n";
 
 const filePath = "changed.txt";
 
 const stablePath = "unchanged.txt";
-
-const baseSha = "a".repeat(40);
 
 const headSha = "b".repeat(40);
 
@@ -40,26 +41,61 @@ const searchTool = "search_repo_snapshot_text";
 
 test("snapshot:download", async (t) => {
   const scenario = await createScenario(t);
-  let observed: ObservedSnapshot | undefined;
-
-  scenario.faux.setResponses([async () => {
-    observed = await observeSnapshot(scenario.snapshotPath);
-
-    return submitReport();
-  }]);
-
-  const result = await runReview(scenario.options);
-
-  assert.equal(
-    result.status,
-    "completed",
-    result.status === "failed" ? `runReview failed with ${result.error.code}` : "runReview must complete",
-  );
-  assertSnapshot(observed);
-  assert.deepEqual(scenario.archiveRefs, [headSha]);
-  assert.equal(scenario.faux.state.callCount, 1);
+  await verifyDownload(scenario);
   t.diagnostic(`archive ref=${headSha}; files=${filePath},${stablePath}; head content unchanged; model calls=1`);
 });
+
+test("snapshot:redirect", async (t) => {
+  let downloads = 0;
+  let forwardedAuth = false;
+  let archive: Buffer | undefined;
+
+  const storage = createServer((request, response) => {
+    downloads++;
+    forwardedAuth ||= request.headers.authorization !== undefined;
+    response.setHeader("Content-Type", "application/gzip");
+    response.end(archive);
+  });
+
+  storage.listen(0, "127.0.0.1");
+  await once(storage, "listening");
+  t.after(async () => {
+    storage.closeAllConnections();
+    await storage[Symbol.asyncDispose]();
+  });
+  const address = storage.address();
+  assert.ok(address && typeof address !== "string");
+
+  const scenario = await createScenario(t, (response, bytes) => {
+    archive = bytes;
+    response.writeHead(302, { Location: `http://127.0.0.1:${address.port}/archive` });
+    response.end();
+  });
+
+  await verifyDownload(scenario);
+  assert.equal(downloads, 1);
+  assert.equal(forwardedAuth, false);
+  t.diagnostic("HTTP 302 followed once. Storage received no authorization header. Both files matched.");
+});
+
+for (const failure of ["connection-lost", "corrupt-archive"]) {
+  test(`snapshot:${failure}`, async (t) => {
+    const scenario = await createScenario(t, (response, archive) => {
+      if (failure === "connection-lost") {
+        response.writeHead(200, { "Content-Length": archive.length });
+        response.write(archive.subarray(0, 10), () => response.destroy());
+      } else {
+        response.end("not a tarball");
+      }
+    });
+
+    const result = await runReview(scenario.options);
+    assert.equal(result.status, "failed");
+    assert.equal(result.error.code, "SNAPSHOT_FAILED");
+    assert.deepEqual(scenario.archiveRefs, [headSha]);
+    assert.equal(scenario.faux.state.callCount, 0);
+  });
+}
 
 test("snapshot:interrupted-download", async (t) => {
   const scenario = await createScenario(t);
@@ -150,7 +186,7 @@ test("snapshot:missing", async (t) => {
   const review = await ReviewConversation.create(
     scenario.options.reviewId,
     { owner: "owner", repo: "example", pullRequest: scenario.pr, files: [], mergeBaseSha: mergeSha, systemPrompt: "Check snapshot." },
-    scenario.options.githubToken,
+    scenario.options,
     scenario.options.signal,
   );
 
@@ -322,6 +358,27 @@ function assertToolResult(probe: ToolProbe, message: Message | undefined) {
   );
 }
 
+async function verifyDownload(scenario: Scenario) {
+  let observed: ObservedSnapshot | undefined;
+
+  scenario.faux.setResponses([async () => {
+    observed = await observeSnapshot(scenario.snapshotPath);
+
+    return submitReport();
+  }]);
+
+  const result = await runReview(scenario.options);
+
+  assert.equal(
+    result.status,
+    "completed",
+    result.status === "failed" ? `runReview failed with ${result.error.code}` : "runReview must complete",
+  );
+  assertSnapshot(observed);
+  assert.deepEqual(scenario.archiveRefs, [headSha]);
+  assert.equal(scenario.faux.state.callCount, 1);
+}
+
 async function observeSnapshot(snapshotPath: string): Promise<ObservedSnapshot> {
   const dirents = await readdir(snapshotPath, { withFileTypes: true });
   const entries = dirents.map((entry) => entry.name).sort();
@@ -347,7 +404,7 @@ function submitReport() {
   return fauxAssistantMessage(fauxToolCall("submit_review_report", report), { stopReason: "toolUse" });
 }
 
-async function createScenario(t: TestContext) {
+async function createScenario(t: TestContext, serveArchive?: (response: ServerResponse, archive: Buffer) => void) {
   const home = await mkdtemp(join(tmpdir(), "review-snapshot-"));
   const previousHome = process.env.HOME;
 
@@ -370,67 +427,22 @@ async function createScenario(t: TestContext) {
   const archive = await create({ cwd: home, gzip: true }, [archiveRoot]).concat();
   const reviewId = generateReviewId();
 
+  const file = { filename: filePath, sha: headSha, status: "modified", additions: 3, deletions: 1, changes: 4 };
+  const diff = `diff --git a/${filePath} b/${filePath}\n--- a/${filePath}\n+++ b/${filePath}\n@@ -1 +1,3 @@\n-old\n${headText.trimEnd().split("\n").map((line) => "+" + line).join("\n")}\n`;
+
+  const github = await startGitHub({
+    files: [file], diff, mergeSha, content: { path: filePath, text: baseText },
+    archive: serveArchive ? response => serveArchive(response, archive) : archive,
+  });
+
+  t.after(() => github[Symbol.asyncDispose]());
+  const { pr, archiveRefs, contentRefs } = github;
+
   const options = {
-    reviewId, githubToken: "synthetic-github-token", signal: AbortSignal.timeout(30_000),
+    ...github.options, reviewId, signal: AbortSignal.timeout(30_000),
     owner: "owner", repo: "example", prNumber: 1, systemPrompt: "Check the synthetic snapshot.",
   };
 
-  const repo = { name: "example", owner: { login: "owner" } };
-
-  const pr = {
-    number: 1, html_url: "https://github.com/owner/example/pull/1", title: "Synthetic file change", body: null,
-    base: { repo, sha: baseSha }, head: { repo, sha: headSha }, changed_files: 1, additions: 3, deletions: 1,
-  };
-
-  const file = { filename: filePath, sha: headSha, status: "modified", additions: 3, deletions: 1, changes: 4 };
-  const diff = `diff --git a/${filePath} b/${filePath}\n--- a/${filePath}\n+++ b/${filePath}\n@@ -1 +1,3 @@\n-old\n${headText.trimEnd().split("\n").map((line) => "+" + line).join("\n")}\n`;
-  const api = "https://api.github.com/repos/owner/example";
-  const archiveRefs: string[] = [];
-  const contentRefs: string[] = [];
-  const unexpected: string[] = [];
-
-  t.after(() => assert.deepEqual(unexpected, []));
-  t.mock.method(globalThis, "fetch", async (url: string, request: RequestInit) => {
-    const { origin, pathname, searchParams } = new URL(url);
-    const endpoint = origin + decodeURIComponent(pathname);
-
-    if (request.method === "GET") {
-      if (endpoint === api + "/pulls/1") {
-        if (new Headers(request.headers).get("accept") === "application/vnd.github.diff") {
-          return new Response(diff, { headers: { "content-type": "application/vnd.github.diff; charset=utf-8" } });
-        }
-
-        return Response.json(pr);
-      }
-
-      if (endpoint === api + "/pulls/1/files") {
-        return Response.json([file]);
-      }
-
-      if (endpoint === api + "/compare/" + baseSha + "..." + headSha) {
-        return Response.json({ merge_base_commit: { sha: mergeSha } });
-      }
-
-      if (endpoint.startsWith(api + "/tarball/")) {
-        archiveRefs.push(endpoint.slice((api + "/tarball/").length));
-
-        return new Response(new Uint8Array(archive), { headers: { "content-type": "application/gzip" } });
-      }
-
-      if (endpoint === api + "/contents/" + filePath) {
-        const ref = searchParams.get("ref") ?? "";
-        const content = ref === mergeSha ? baseText : "different current base content\n";
-
-        contentRefs.push(ref);
-
-        return Response.json({ type: "file", encoding: "base64", content: Buffer.from(content).toString("base64"), size: Buffer.byteLength(content) });
-      }
-    }
-
-    unexpected.push(endpoint);
-
-    throw new Error("Unexpected synthetic request");
-  });
   const faux = fauxProvider({ provider: "openai", models: [{ id: "gpt-6.1-sol", reasoning: true }] });
   const register = ModelRuntime.prototype.registerNativeProvider;
 
