@@ -18,7 +18,7 @@ Programista uruchamia `pnpm check` lokalnie, przed commitem i w CI. Podczas debu
 
 Etapy porządkują zakres. O kolejności rozpoczęcia decydują bezpośrednie zależności z pola **Blocked by** i status zadania. Na początku niezależne są 01, 03, 06, 07 i 24. Przed delegowaniem trzeba jeszcze uwzględnić wspólne pliki i interfejsy.
 
-Tickety 01–30 i 34 obejmują bieżący plan. Tickety 31–33 mają status `needs-triage` i osobne warunki podjęcia. Zatwierdzenie podziału i specyfikacji dotyczy dokumentacji. Realizacja wymaga odrębnego zlecenia.
+Tickety 01–30, 34 i 35 obejmują bieżący plan. Tickety 31–33 mają status `needs-triage` i osobne warunki podjęcia. Zatwierdzenie podziału i specyfikacji dotyczy dokumentacji. Realizacja wymaga odrębnego zlecenia.
 
 ### Etap 1 — Statyczne zabezpieczenia jakości
 
@@ -87,6 +87,7 @@ Tickety 01–30 i 34 obejmują bieżący plan. Tickety 31–33 mają status `nee
 | --- | --- | --- |
 | [31 — Property-based testing cyklu życia review](issues/31-generowanie-sekwencji.md) | 20, 21 | 62 |
 | [32 — Weryfikacja automatycznego review przez HTTP](issues/32-serwer-http.md) | 20 | 63–65 |
+| [35 — Scenariuszowa weryfikacja webhooka i pierwszego komentarza](issues/35-webhook-comment.md) | 20 | 63, 64 |
 | [33 — Ewaluacja jakości raportów rzeczywistego modelu](issues/33-ewaluacja-modelu.md) | — | 66–67 |
 
 ## User Stories
