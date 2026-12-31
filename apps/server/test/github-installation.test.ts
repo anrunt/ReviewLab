@@ -1,29 +1,12 @@
 import assert from "node:assert/strict";
-import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
-import { once } from "node:events";
-import { createServer } from "node:http";
 import { test, type TestContext } from "node:test";
 import { z } from "zod";
 import { createAdminSession, saveAdminSession } from "../src/admin-session.js";
 import { createApp } from "../src/app.js";
-import { openDatabase, saveGitHubApp } from "../src/database.js";
+import { openDatabase } from "../src/database.js";
 import { Setup } from "../src/setup.js";
 import { dataDirectory } from "./auth.js";
-
-const privateKey = generateKeyPairSync("rsa", { modulusLength: 2048 })
-  .privateKey.export({ type: "pkcs1", format: "pem" }).toString();
-
-const webhookSecret = "test-webhook-secret";
-
-const origin = new URL("https://review.example.com");
-
-const installation = {
-  id: 42, app_id: 7, target_id: 123, target_type: "User", account: { id: 123 }, suspended_at: null,
-};
-
-const first = { id: 1, full_name: "octo/one", owner: { id: 123 } };
-
-const second = { id: 2, full_name: "octo/two", owner: { id: 123 } };
+import { first, installation, origin, second, signedWebhook, startGitHub } from "./github.js";
 
 test("github-installation:owner-and-paginated-repositories", async (t) => {
   const server = await start(t, "Organization");
@@ -143,51 +126,7 @@ test("github-installation:failed-refresh-suspension-and-uninstall", async (t) =>
 });
 
 async function start(t: TestContext, ownerType: "Organization" | "User") {
-  const current: Omit<typeof installation, "suspended_at"> & { suspended_at: string | null } = {
-    ...installation, target_type: ownerType,
-  };
-
-  const github = {
-    installation: current, installations: [current], repositories: [first], failNextPage: false,
-  };
-
-  const api = createServer((request, response) => {
-    response.setHeader("Content-Type", "application/json");
-    const path = request.url;
-
-    if (path === "/app/installations" && request.method === "GET") {
-      response.end(JSON.stringify(github.installations));
-    } else if (path === "/app/installations/42/access_tokens" && request.method === "POST") {
-      response.writeHead(201);
-      response.end(JSON.stringify({ token: "test-token", expires_at: new Date(Date.now() + 3600000).toISOString() }));
-    } else if (path?.startsWith("/installation/repositories?") && request.headers.authorization === "token test-token") {
-      const next = path.includes("page=2");
-
-      if (next && github.failNextPage) {
-        response.writeHead(502);
-        response.end(JSON.stringify({ message: "test-token" }));
-
-        return;
-      }
-
-      if (!next && github.repositories.length > 1) {
-        response.setHeader("Link", `<${baseUrl}/installation/repositories?page=2>; rel="next"`);
-      }
-
-      const repositories = next ? github.repositories.slice(1) : github.repositories.slice(0, 1);
-      response.end(JSON.stringify({ total_count: github.repositories.length, repositories }));
-    } else {
-      response.writeHead(404);
-      response.end("{}");
-    }
-  });
-
-  api.listen(0, "127.0.0.1");
-  await once(api, "listening");
-  t.after(() => api[Symbol.asyncDispose]());
-  const address = api.address();
-  assert.ok(address && typeof address !== "string");
-  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const { github, baseUrl, register } = await startGitHub(t, ownerType);
   const directory = dataDirectory();
   let database = openDatabase(directory.path);
   let app = createApp(database, origin, new Setup(directory.path), undefined, baseUrl);
@@ -197,10 +136,7 @@ async function start(t: TestContext, ownerType: "Organization" | "User") {
   });
   const session = createAdminSession();
   saveAdminSession(database, session);
-  saveGitHubApp(database, {
-    ownerType, ownerId: 123, ownerLogin: "octo", appId: 7, name: "Review Lab", slug: "review-lab",
-    webhookUrl: `${origin.origin}/api/github/webhook`, webhookSecret, privateKey,
-  });
+  register(database);
 
   function get(path: string) {
     return app.request(path, { headers: { Cookie: `admin_session=${session.token}` } });
@@ -215,7 +151,7 @@ async function start(t: TestContext, ownerType: "Organization" | "User") {
     return z.object({ status: z.string(), settingsUrl: z.url().optional(), repositories: z.array(z.string()).optional() }).parse(JSON.parse(body));
   }
 
-  function webhook(action: string, target = installation, secret = webhookSecret) {
+  function webhook(action: string, target = installation, secret?: string) {
     const event = action === "added" || action === "removed" ? "installation_repositories" : "installation";
 
     return sendWebhook(event, {
@@ -225,19 +161,8 @@ async function start(t: TestContext, ownerType: "Organization" | "User") {
     }, secret);
   }
 
-  async function sendWebhook(event: string, payload: unknown, secret = webhookSecret) {
-    const body = JSON.stringify(payload);
-
-    const response = await app.request("/api/github/webhook", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-GitHub-Delivery": randomUUID(),
-        "X-GitHub-Event": event,
-        "X-Hub-Signature-256": `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`,
-      },
-      body,
-    });
+  async function sendWebhook(event: string, payload: unknown, secret?: string) {
+    const response = await app.request(signedWebhook(origin, event, payload, { secret }));
 
     return response.status;
   }
