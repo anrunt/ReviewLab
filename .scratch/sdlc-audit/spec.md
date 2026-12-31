@@ -18,7 +18,7 @@ Programista uruchamia `pnpm check` lokalnie, przed commitem i w CI. Podczas debu
 
 Etapy porządkują zakres. O kolejności rozpoczęcia decydują bezpośrednie zależności z pola **Blocked by** i status zadania. Na początku niezależne są 01, 03, 06, 07 i 24. Przed delegowaniem trzeba jeszcze uwzględnić wspólne pliki i interfejsy.
 
-Tickety 01–30 i 34–36 obejmują bieżący plan. Tickety 31–33 mają status `needs-triage` i osobne warunki podjęcia. Zatwierdzenie podziału i specyfikacji dotyczy dokumentacji. Realizacja wymaga odrębnego zlecenia.
+Tickety 01–30 i 34–37 obejmują bieżący plan. Tickety 31–33 mają status `needs-triage` i osobne warunki podjęcia. Zatwierdzenie podziału i specyfikacji dotyczy dokumentacji. Realizacja wymaga odrębnego zlecenia.
 
 ### Etap 1 — Statyczne zabezpieczenia jakości
 
@@ -89,6 +89,7 @@ Tickety 01–30 i 34–36 obejmują bieżący plan. Tickety 31–33 mają status
 | [32 — Weryfikacja automatycznego review przez HTTP](issues/32-serwer-http.md) | 20 | 63–65 |
 | [35 — Scenariuszowa weryfikacja webhooka i pierwszego komentarza](issues/35-webhook-comment.md) | 20 | 63, 64 |
 | [36 — Komunikacja silnika review z lokalnym API GitHuba przez HTTP](issues/36-reviewer-github-http.md) | 35 | 28, 29, 68 |
+| [37 — Weryfikacja autoryzacji OpenAI podczas review](issues/37-openai-auth.md) | 36 | 19, 69 |
 | [33 — Ewaluacja jakości raportów rzeczywistego modelu](issues/33-ewaluacja-modelu.md) | — | 66–67 |
 
 ## User Stories
@@ -181,6 +182,7 @@ Tickety 01–30 i 34–36 obejmują bieżący plan. Tickety 31–33 mają status
 66. Jako właściciel produktu chcę porównać jakość raportów na tych samych PR-ach, żeby ocenić wpływ zmiany modelu lub promptu.
 67. Jako właściciel produktu chcę zestawić trafność z kosztem i czasem, żeby wybrać rozwiązanie użyteczne dla użytkowników.
 68. Jako opiekun silnika chcę wykryć błędy paginacji, przekierowań i pobierania danych z GitHuba w testach HTTP bez dostępu do zewnętrznych usług.
+69. Jako administrator chcę, żeby review wymagało działającego OAuth i nigdy samoczynnie nie używało klucza API po utracie dostępu do OpenAI.
 
 ## Implementation Decisions
 

@@ -10,14 +10,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { create } from "tar";
 import { ReviewConversation } from "../src/conversation.js";
 import { generateReviewId, resumeReview, runReview } from "../src/index.js";
 import { getReviewPaths } from "../src/review-paths.js";
 import { ReviewDoc, setReviewProgress } from "../src/review-state.js";
 import { startGitHub } from "./github.js";
+import { saveTestOAuth, useTestModel } from "./openai.js";
 
 const headText = "needle first\nsecond\nlast needle\n";
 
@@ -419,6 +419,7 @@ async function createScenario(t: TestContext, serveArchive?: (response: ServerRe
     await rm(home, { recursive: true, force: true });
   });
   assert.equal(homedir(), home);
+  await saveTestOAuth(home);
   const archiveRoot = "owner-example-commit";
 
   await mkdir(join(home, archiveRoot));
@@ -443,14 +444,7 @@ async function createScenario(t: TestContext, serveArchive?: (response: ServerRe
     owner: "owner", repo: "example", prNumber: 1, systemPrompt: "Check the synthetic snapshot.",
   };
 
-  const faux = fauxProvider({ provider: "openai", models: [{ id: "gpt-6.1-sol", reasoning: true }] });
-  const register = ModelRuntime.prototype.registerNativeProvider;
-
-  t.mock.method(ModelRuntime.prototype, "registerNativeProvider", function (this: ModelRuntime) {
-    register.call(this, faux.provider);
-  });
-  t.mock.method(ModelRuntime.prototype, "listCredentials", async () => [{ providerId: "openai", type: "oauth" }]);
-  t.mock.method(ModelRuntime.prototype, "getAuth", async () => ({ source: "OAuth", auth: {} }));
+  const faux = useTestModel(t.mock);
 
   return { options, pr, archiveRefs, contentRefs, faux, snapshotPath: getReviewPaths(reviewId).snapshotPath };
 }

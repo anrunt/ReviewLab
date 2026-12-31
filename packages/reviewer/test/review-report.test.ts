@@ -6,14 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test, type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { Harness, ROOT_CONVERSATION_ID, ToolResultEntry } from "@earendil-works/pi-durable";
 import { ReviewConversation } from "../src/conversation.js";
 import { generateReviewId, reviewIdSchema, resumeReview, retryReview, runReview, type ReviewId, type ReviewReport } from "../src/index.js";
 import { getReviewPaths } from "../src/review-paths.js";
 import { ReviewDoc } from "../src/review-state.js";
 import { startReviewGitHub } from "./github.js";
+import { saveTestOAuth, useTestModel } from "./openai.js";
 
 const filePath = "limit.txt";
 
@@ -223,6 +223,7 @@ async function runRestart(t: TestContext, scenario: "correction" | "reminder") {
   const reviewId = generateReviewId();
 
   try {
+    await saveTestOAuth(home);
     const before = await runProcess("start", scenario, home, reviewId);
     const after = await runProcess("resume", scenario, home, reviewId);
 
@@ -274,7 +275,7 @@ async function runWorker(scenario: "correction" | "reminder", operation: "start"
   assert.ok(process.send);
   const send = process.send.bind(process);
   await using github = await startReviewGitHub(home, { title: "Change batch size", filePath, before: "1", after: content });
-  const faux = configureModel(mock);
+  const faux = useTestModel(mock);
   const options = { reviewId, ...github.options, signal: AbortSignal.timeout(30_000) };
   const invalid = submission({ ...report, summary: "   " });
   const first = scenario === "correction" ? invalid : answer;
@@ -343,26 +344,14 @@ async function setup(t: TestContext) {
 
     await rm(home, { recursive: true, force: true });
   });
+  await saveTestOAuth(home);
   const github = await startReviewGitHub(home, { title: "Change batch size", filePath, before: "1", after: content });
   t.after(() => github[Symbol.asyncDispose]());
-  const faux = configureModel(t.mock);
+  const faux = useTestModel(t.mock);
   const options = { reviewId: generateReviewId(), ...github.options, signal: AbortSignal.timeout(30_000) };
   const start = () => runReview({ ...options, owner: "owner", repo: "example", prNumber: 1, systemPrompt: "Submit a report." });
 
   return { faux, options, start };
-}
-
-function configureModel(tracker: TestContext["mock"]) {
-  const faux = fauxProvider({ provider: "openai", models: [{ id: "gpt-6.1-sol", reasoning: true }] });
-  const register = ModelRuntime.prototype.registerNativeProvider;
-
-  tracker.method(ModelRuntime.prototype, "registerNativeProvider", function (this: ModelRuntime) {
-    register.call(this, faux.provider);
-  });
-  tracker.method(ModelRuntime.prototype, "listCredentials", async () => [{ providerId: "openai", type: "oauth" }]);
-  tracker.method(ModelRuntime.prototype, "getAuth", async () => ({ source: "OAuth", auth: {} }));
-
-  return faux;
 }
 
 async function inspect(reviewId: ReviewId, githubToken: string) {

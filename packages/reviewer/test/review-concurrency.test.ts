@@ -5,11 +5,11 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test, type TestContext } from "node:test";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { generateReviewId, resumeReview, reviewIdSchema, runReview, type ReviewId, type ReviewReport } from "../src/index.js";
 import { getReviewPaths } from "../src/review-paths.js";
 import { startReviewGitHub } from "./github.js";
+import { saveTestOAuth, useTestModel } from "./openai.js";
 
 type Mode = "hold" | "resume" | "locked" | "cancel-analysis" | "cancel-snapshot" | "timeout";
 
@@ -89,6 +89,7 @@ async function scenario(t: TestContext, run: (start: (mode: Mode, reviewId: Revi
   const workers: ReturnType<typeof startWorker>[] = [];
 
   try {
+    await saveTestOAuth(home);
     await run((mode, reviewId) => {
       const worker = startWorker(t, home, mode, reviewId);
 
@@ -283,14 +284,7 @@ async function runWorker(mode: Mode, reviewId: ReviewId) {
 }
 
 function mockModel(mode: Mode, reviewId: ReviewId, report: ReviewReport) {
-  const faux = fauxProvider({ provider: "openai", models: [{ id: "gpt-6.1-sol", reasoning: true }] });
-  const register = ModelRuntime.prototype.registerNativeProvider;
-
-  mock.method(ModelRuntime.prototype, "registerNativeProvider", function (this: ModelRuntime) {
-    register.call(this, faux.provider);
-  });
-  mock.method(ModelRuntime.prototype, "listCredentials", async () => [{ providerId: "openai", type: "oauth" }]);
-  mock.method(ModelRuntime.prototype, "getAuth", async () => ({ source: "OAuth", auth: {} }));
+  const faux = useTestModel(mock);
   faux.setResponses([async (transcript, options) => {
     const { snapshotPath } = getReviewPaths(reviewId);
 

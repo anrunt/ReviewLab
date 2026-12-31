@@ -104,7 +104,7 @@ test("openai:login-and-restart", async (t) => {
   const admin = harness.issueAdminCookie();
   const tokenCalls: URLSearchParams[] = [];
 
-  mockOpenAITokenEndpoint(t, (body) => {
+  harness.mockTokenEndpoint((body) => {
     tokenCalls.push(body);
     const grantType = body.get("grant_type");
 
@@ -203,7 +203,7 @@ test("openai:reconnect", async (t) => {
   const admin = harness.issueAdminCookie();
   let exchangeCount = 0;
 
-  mockOpenAITokenEndpoint(t, () => {
+  harness.mockTokenEndpoint(() => {
     exchangeCount++;
 
     return Response.json({
@@ -272,7 +272,7 @@ test("openai:failure-cancel-and-no-leaks", async (t) => {
   const secretTokenLeak = "sk-secret-provider-body-value";
   const secretRedirectLeak = "http://127.0.0.1:1455/auth/callback?code=secret-code&state=secret-state";
 
-  mockOpenAITokenEndpoint(t, () =>
+  harness.mockTokenEndpoint(() =>
     new Response(`error details ${secretTokenLeak} ${secretRedirectLeak}`, { status: 500 }),
   );
 
@@ -379,7 +379,7 @@ test("openai:session-binding-and-logout", async (t) => {
   const sessionTwo = harness.issueAdminSession();
   let tokenRequests = 0;
 
-  mockOpenAITokenEndpoint(t, () => {
+  harness.mockTokenEndpoint(() => {
     tokenRequests++;
 
     return Response.json({
@@ -450,7 +450,7 @@ test("openai:logout-during-exchange", async t => {
   const nextAdmin = harness.issueAdminCookie();
   let completeExchange: (() => void) | undefined;
 
-  mockOpenAITokenEndpoint(t, () => new Promise<Response>(resolve => {
+  harness.mockTokenEndpoint(() => new Promise<Response>(resolve => {
     completeExchange = () => resolve(Response.json({
       access_token: "late-access-token",
       refresh_token: "late-refresh-token",
@@ -479,7 +479,7 @@ test("openai:manual-complete", async t => {
   const admin = harness.issueAdminCookie();
   const tokenCalls: URLSearchParams[] = [];
 
-  mockOpenAITokenEndpoint(t, body => {
+  harness.mockTokenEndpoint(body => {
     tokenCalls.push(body);
 
     return Response.json({
@@ -577,6 +577,7 @@ test("openai:manual-access-and-denial", async t => {
 
 function createOpenAIHarness(t: TestContext) {
   const resources = new DisposableStack();
+  const mockTokenEndpoint = restrictOpenAIFetch(t, resources);
   const directory = resources.use(mkdtempDisposableSync(join(tmpdir(), "review-lab-openai-"))).path;
   const previousHome = process.env.HOME;
 
@@ -673,30 +674,41 @@ function createOpenAIHarness(t: TestContext) {
     database,
     issueAdminSession,
     issueAdminCookie,
+    mockTokenEndpoint,
     restart,
   };
 }
 
-function mockOpenAITokenEndpoint(t: TestContext, handler: (body: URLSearchParams) => Response | Promise<Response>) {
+type TokenHandler = (body: URLSearchParams) => Response | Promise<Response>;
+
+function restrictOpenAIFetch(t: TestContext, resources: DisposableStack) {
   const realFetch = globalThis.fetch;
+  let handleToken: TokenHandler | undefined;
+  let blocked = 0;
 
   t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const request = new Request(input, init);
+    const url = new URL(request.url);
 
-    if (url === TOKEN_ENDPOINT) {
-      if (init?.signal?.aborted) {
-        throw new DOMException("The operation was aborted.", "AbortError");
-      }
-
-      const body = init?.body instanceof URLSearchParams
-        ? init.body
-        : new URLSearchParams(typeof init?.body === "string" ? init.body : "");
-
-      return handler(body);
+    if (request.method === "GET" && url.origin + url.pathname === CALLBACK_URL) {
+      return realFetch(request, { redirect: "error" });
     }
 
-    return realFetch(input, init);
+    if (request.method === "POST" && request.url === TOKEN_ENDPOINT && handleToken) {
+      request.signal.throwIfAborted();
+
+      return handleToken(new URLSearchParams(await request.text()));
+    }
+
+    blocked++;
+    throw new Error("Unexpected HTTP request in OpenAI test");
   });
+
+  resources.defer(() => assert.equal(blocked, 0, "Unexpected HTTP requests in OpenAI test"));
+
+  return (handler: TokenHandler) => {
+    handleToken = handler;
+  };
 }
 
 async function waitForStatus<T>(read: () => Promise<T>, predicate: (value: T) => boolean): Promise<T> {

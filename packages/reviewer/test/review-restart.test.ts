@@ -6,15 +6,15 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test, type TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { getCurrentSystemMessage } from "@earendil-works/pi-ai/utils/transcript";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { defineExtension, Harness, hook, ToolTask } from "@earendil-works/pi-durable";
 import { generateReviewId, resumeReview, retryReview, reviewIdSchema, runReview, type ReviewId, type ReviewReport } from "../src/index.js";
 import { ReviewConversation } from "../src/conversation.js";
 import { getReviewPaths } from "../src/review-paths.js";
 import { ReviewDoc } from "../src/review-state.js";
 import { startReviewGitHub } from "./github.js";
+import { saveTestOAuth, useTestModel } from "./openai.js";
 
 const report: ReviewReport = { summary: "The updated greeting is correct.", findings: [], limitations: "" };
 
@@ -22,7 +22,7 @@ const originalPrompt = "Submit a report.";
 
 type StartMode = "start" | "start-before-report";
 
-type ResumeMode = "resume" | "continue" | "cleanup" | "resume-offline" | "preserve";
+type ResumeMode = "resume" | "continue" | "cleanup" | "resume-offline" | "continue-offline" | "preserve";
 
 const mode = process.argv[2];
 
@@ -30,13 +30,14 @@ type RetryMode = "retry-error" | "retry-completed";
 
 if (mode === "retry-error" || mode === "retry-completed") {
   await runRetryWorker(mode, reviewIdSchema.parse(process.argv[3]));
-} else if (mode === "start" || mode === "start-before-report" || mode === "resume" || mode === "continue" || mode === "cleanup" || mode === "resume-offline" || mode === "preserve") {
+} else if (mode === "start" || mode === "start-before-report" || mode === "resume" || mode === "continue" || mode === "cleanup" || mode === "resume-offline" || mode === "continue-offline" || mode === "preserve") {
   await runWorker(mode, reviewIdSchema.parse(process.argv[3]));
 } else {
   test("review:crash-after-report", (t) => runRecovery(t, "start", "resume"));
   test("review:resume", (t) => runRecovery(t, "start-before-report", "continue"));
   test("review:cleanup-failure", (t) => runRecovery(t, "start", "cleanup"));
   test("review:resume-without-model-access", (t) => runRecovery(t, "start", "resume-offline"));
+  test("review-auth:resume-after-logout", (t) => runRecovery(t, "start-before-report", "continue-offline"));
   test("review:resume-preserves-input", (t) => runRecovery(t, "start-before-report", "preserve"));
   test("review:retry-model-error", (t) => runRetry(t, "retry-error"));
   test("review:retry-completed", (t) => runRetry(t, "retry-completed"));
@@ -47,7 +48,13 @@ async function runRecovery(t: TestContext, start: StartMode, resume: ResumeMode)
   const reviewId = generateReviewId();
 
   try {
+    const authPath = await saveTestOAuth(home);
     const first = await runProcess(t, start, home, reviewId);
+
+    if (resume === "resume-offline" || resume === "continue-offline") {
+      await rm(authPath);
+    }
+
     const second = await runProcess(t, resume, home, reviewId);
 
     assert.notEqual(first, second);
@@ -88,6 +95,8 @@ async function runProcess(t: TestContext, mode: StartMode | ResumeMode | RetryMo
       assert.deepEqual(message, { event: saved ? "report-saved" : "before-report", reviewId, report: saved ? report : null, calls: 1, downloads: 1 });
       t.diagnostic(saved ? "Report committed; tool result pending" : "Snapshot read; report not saved");
       assert.ok(child.kill("SIGKILL"));
+    } else if (mode === "continue-offline") {
+      assert.deepEqual(message, { error: "OPENAI_LOGIN_REQUIRED", calls: 0, requests: [] });
     } else if (mode === "retry-error") {
       assert.deepEqual(message, { statuses: ["MODEL_ERROR", "MODEL_ERROR", "completed"], callDeltas: [1, 0, 1], downloads: 1 });
       t.diagnostic("Initial failure, resume, explicit retry: MODEL_ERROR, MODEL_ERROR, completed; model calls +1, +0, +1");
@@ -129,8 +138,8 @@ async function runWorker(mode: StartMode | ResumeMode, reviewId: ReviewId) {
   const options = { reviewId, ...github.options, signal: new AbortController().signal };
 
   if (mode !== "start" && mode !== "start-before-report") {
-    const continuing = mode === "continue" || mode === "preserve";
-    const model = mockModel(mode === "resume-offline" ? "unavailable" : "report");
+    const continuing = mode === "continue" || mode === "preserve" || mode === "continue-offline";
+    const model = mockModel("report");
     const { databasePath, snapshotPath } = getReviewPaths(reviewId);
 
     assert.ok((await stat(databasePath)).isFile());
@@ -164,6 +173,15 @@ async function runWorker(mode: StartMode | ResumeMode, reviewId: ReviewId) {
     }
 
     const result = await resumeReview(options);
+
+    if (mode === "continue-offline") {
+      assert.equal(result.status, "failed");
+      assert.ok((await stat(snapshotPath)).isDirectory());
+      process.send({ error: result.error.code, calls: model.state.callCount, requests: github.requests });
+
+      return;
+    }
+
     const after = await readState(reviewId, options.githubToken);
 
     assert.ok(isDeepStrictEqual(after.input, before.input), "Resume must preserve the saved review input");
@@ -175,9 +193,6 @@ async function runWorker(mode: StartMode | ResumeMode, reviewId: ReviewId) {
 
     if (continuing) {
       assert.ok(model.usesOriginalPrompt, "Resumed analysis must use the original system prompt");
-    } else {
-      assert.equal(model.listCredentials.mock.callCount(), 0, "Reading a saved report must not list credentials");
-      assert.equal(model.getAuth.mock.callCount(), 0, "Reading a saved report must not resolve model credentials");
     }
 
     await assert.rejects(stat(snapshotPath), { code: "ENOENT" });
@@ -198,6 +213,7 @@ async function runRetry(t: TestContext, mode: RetryMode) {
   const home = await mkdtemp(join(tmpdir(), "review-retry-"));
 
   try {
+    await saveTestOAuth(home);
     await runProcess(t, mode, home, generateReviewId());
   } finally {
     await rm(home, { recursive: true, force: true });
@@ -316,28 +332,13 @@ function pauseAtTool(reviewId: ReviewId, mode: StartMode, counts: () => { calls:
   });
 }
 
-function mockModel(mode: "report" | "read" | "unavailable" | "error") {
-  const faux = fauxProvider({ provider: "openai", models: [{ id: "gpt-6.1-sol", reasoning: true }] });
-  const register = ModelRuntime.prototype.registerNativeProvider;
-
-  mock.method(ModelRuntime.prototype, "registerNativeProvider", function (this: ModelRuntime) {
-    register.call(this, faux.provider);
-  });
+function mockModel(mode: "report" | "read" | "error") {
+  const faux = useTestModel(mock);
 
   const submitReport = () => fauxAssistantMessage(fauxToolCall("submit_review_report", report), { stopReason: "toolUse" });
 
-  const listCredentials = mock.method(ModelRuntime.prototype, "listCredentials", async () => {
-    return mode === "unavailable" ? [] : [{ providerId: "openai", type: "oauth" }];
-  });
-
-  const getAuth = mock.method(ModelRuntime.prototype, "getAuth", async () => {
-    return mode === "unavailable" ? undefined : { source: "OAuth", auth: {} };
-  });
-
   const observation = {
     state: faux.state,
-    listCredentials,
-    getAuth,
     usesOriginalPrompt: false,
     allowReport: () => faux.setResponses([submitReport()]),
   };
@@ -345,8 +346,6 @@ function mockModel(mode: "report" | "read" | "unavailable" | "error") {
   faux.setResponses([({ messages }) => {
     const instructions = getCurrentSystemMessage(messages)?.sections?.instructions;
     observation.usesOriginalPrompt = instructions === `<instructions>\n${originalPrompt}\n</instructions>`;
-
-    assert.notEqual(mode, "unavailable");
 
     if (mode === "error") {
       throw new Error("Synthetic non-retriable model failure");
