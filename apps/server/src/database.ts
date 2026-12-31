@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, fchmodSync, mkdirSync, openSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -6,7 +7,7 @@ import { saveAdminSession } from "./admin-session.js";
 
 const applicationId = 0x524C4142;
 
-const schemaVersion = 4;
+const schemaVersion = 6;
 
 const appSummaryColumns = `
   slug, name, owner_login AS ownerLogin, owner_type AS ownerType, webhook_url AS webhookUrl
@@ -88,6 +89,27 @@ export function openDatabase(dataDir: string) {
           installation_id INTEGER NOT NULL,
           enabled_at INTEGER NOT NULL
         ) STRICT;
+        CREATE TABLE review_job (
+          id TEXT PRIMARY KEY,
+          delivery_id TEXT NOT NULL UNIQUE,
+          source TEXT NOT NULL CHECK (source IN ('automatic', 'manual')),
+          installation_id INTEGER NOT NULL,
+          repository_id INTEGER NOT NULL,
+          owner TEXT NOT NULL,
+          repo TEXT NOT NULL,
+          pr_number INTEGER NOT NULL,
+          event_head_sha TEXT NOT NULL,
+          status TEXT NOT NULL,
+          skip_reason TEXT,
+          accepted_at INTEGER NOT NULL,
+          ready_at INTEGER,
+          comment_id INTEGER,
+          review_id TEXT,
+          publication_status TEXT
+        ) STRICT;
+        CREATE UNIQUE INDEX one_automatic_review_per_pr
+          ON review_job (repository_id, pr_number)
+          WHERE source = 'automatic';
         PRAGMA application_id = ${applicationId};
         PRAGMA user_version = ${schemaVersion};
         COMMIT;
@@ -217,6 +239,86 @@ export function saveGitHubApp(database: DatabaseSync, app: z.infer<typeof appCre
   return result.changes === 1;
 }
 
+export function isRepositoryEnabledForPullRequest(
+  database: DatabaseSync,
+  repositoryId: number,
+  installationId: number,
+  createdAt: number,
+): boolean {
+  const row = database.prepare(`
+    SELECT 1 FROM github_repository
+    WHERE id = ? AND installation_id = ? AND enabled_at <= ?
+  `).get(repositoryId, installationId, createdAt);
+
+  return row !== undefined;
+}
+
+export function createAutomaticReviewJob(database: DatabaseSync, job: {
+  deliveryId: string;
+  installationId: number;
+  repositoryId: number;
+  owner: string;
+  repo: string;
+  prNumber: number;
+  eventHeadSha: string;
+}): string | null {
+  const id = randomUUID();
+
+  const result = database.prepare(`
+    INSERT INTO review_job (
+      id, delivery_id, source, installation_id, repository_id, owner, repo,
+      pr_number, event_head_sha, status, accepted_at
+    ) VALUES (?, ?, 'automatic', ?, ?, ?, ?, ?, ?, 'pending_verification', ?)
+    ON CONFLICT(delivery_id) DO NOTHING
+    ON CONFLICT(repository_id, pr_number) WHERE source = 'automatic' DO NOTHING
+  `).run(
+    id, job.deliveryId, job.installationId, job.repositoryId, job.owner, job.repo,
+    job.prNumber, job.eventHeadSha, Date.now(),
+  );
+
+  return result.changes === 1 ? id : null;
+}
+
+export function finishPullRequestVerification(
+  database: DatabaseSync,
+  jobId: string,
+  result: { status: "queued" | "waiting_for_ready" | "failed" }
+    | { status: "skipped"; skipReason: "pr_closed" | "pr_merged" | "access_revoked" },
+) {
+  const readyAt = result.status === "queued" ? Date.now() : null;
+  const skipReason = result.status === "skipped" ? result.skipReason : null;
+
+  const update = database.prepare(`
+    UPDATE review_job SET status = ?, ready_at = ?, skip_reason = ?
+    WHERE id = ? AND status = 'pending_verification'
+  `).run(result.status, readyAt, skipReason, jobId);
+
+  return update.changes === 1;
+}
+
+export function startCommentPublication(database: DatabaseSync, jobId: string) {
+  const update = database.prepare(`
+    UPDATE review_job SET publication_status = 'sending'
+    WHERE id = ? AND status = 'queued' AND publication_status IS NULL AND comment_id IS NULL
+  `).run(jobId);
+
+  return update.changes === 1;
+}
+
+export function finishCommentPublication(
+  database: DatabaseSync,
+  jobId: string,
+  result: { status: "published"; commentId: number } | { status: "unconfirmed" | "failed" },
+) {
+  const jobStatus = result.status === "failed" ? "failed" : "queued";
+  const commentId = result.status === "published" ? result.commentId : null;
+
+  database.prepare(`
+    UPDATE review_job SET status = ?, publication_status = ?, comment_id = ?
+    WHERE id = ? AND status = 'queued' AND publication_status = 'sending' AND comment_id IS NULL
+  `).run(jobStatus, result.status, commentId, jobId);
+}
+
 export function endRepositoryAccess(
   database: DatabaseSync,
   installationId: number,
@@ -332,4 +434,10 @@ function validateDatabase(database: DatabaseSync) {
     LIMIT 1
   `).get();
   database.prepare("SELECT id, installation_id, enabled_at FROM github_repository LIMIT 1").get();
+  database.prepare(`
+    SELECT id, delivery_id, source, installation_id, repository_id, owner, repo, pr_number,
+           event_head_sha, status, skip_reason, accepted_at, ready_at, comment_id, review_id, publication_status
+    FROM review_job
+    LIMIT 1
+  `).get();
 }

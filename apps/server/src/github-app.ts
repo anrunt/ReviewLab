@@ -70,7 +70,7 @@ export function registerGitHubApp(
   apiBaseUrl = defaultGitHubApiBaseUrl,
 ) {
   const syncInstallation = createInstallationSync(database, apiBaseUrl);
-  registerGitHubWebhook(app, database, syncInstallation);
+  registerGitHubWebhook(app, database, syncInstallation, apiBaseUrl);
 
   app.get("/api/github-app/status", requireAdmin, async (context) => {
     context.header("Cache-Control", "no-store");

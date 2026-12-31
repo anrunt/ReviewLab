@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac, generateKeyPairSync } from "node:crypto";
+import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { test, type TestContext } from "node:test";
@@ -95,7 +95,22 @@ test("github-installation:invalid-foreign-and-unrelated-events-do-not-grant-acce
   assert.equal(await server.webhook("created", installation, "bad-secret"), 401);
   assert.equal(await server.webhook("created", { ...installation, app_id: 8 }), 204);
   assert.equal(await server.webhook("created", { ...installation, target_id: 456 }), 204);
-  assert.equal(await server.webhook("opened"), 204);
+
+  const pullRequest = {
+    installation: { id: installation.id },
+    repository: { ...first, name: "one", owner: { ...first.owner, login: "octo" } },
+    number: 17,
+    pull_request: {
+      created_at: "2026-12-30T11:30:00Z",
+      user: { type: "User" },
+      head: { sha: "a".repeat(40), repo: first },
+    },
+  };
+
+  assert.equal(await server.sendWebhook("pull_request", { ...pullRequest, action: "synchronize" }), 204);
+  assert.equal(await server.sendWebhook("pull_request", { ...pullRequest, action: "opened" }), 204);
+  assert.equal(await server.sendWebhook("pull_request", { action: "synchronize", installation }), 400);
+  assert.equal(await server.sendWebhook("pull_request", { action: "opened", installation }), 400);
   assert.equal(server.enabledAt(1), undefined);
 });
 
@@ -200,20 +215,24 @@ async function start(t: TestContext, ownerType: "Organization" | "User") {
     return z.object({ status: z.string(), settingsUrl: z.url().optional(), repositories: z.array(z.string()).optional() }).parse(JSON.parse(body));
   }
 
-  async function webhook(action: string, target = installation, secret = webhookSecret) {
-    const body = JSON.stringify({
+  function webhook(action: string, target = installation, secret = webhookSecret) {
+    const event = action === "added" || action === "removed" ? "installation_repositories" : "installation";
+
+    return sendWebhook(event, {
       action,
       installation: target,
       repositories_removed: action === "removed" ? [first] : undefined,
-    });
+    }, secret);
+  }
 
-    const event = action === "added" || action === "removed" ? "installation_repositories"
-      : action === "opened" ? "pull_request" : "installation";
+  async function sendWebhook(event: string, payload: unknown, secret = webhookSecret) {
+    const body = JSON.stringify(payload);
 
     const response = await app.request("/api/github/webhook", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        "X-GitHub-Delivery": randomUUID(),
         "X-GitHub-Event": event,
         "X-Hub-Signature-256": `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`,
       },
@@ -233,5 +252,5 @@ async function start(t: TestContext, ownerType: "Organization" | "User") {
     app = createApp(database, origin, new Setup(directory.path), undefined, baseUrl);
   }
 
-  return { github, get, status, webhook, enabledAt, restart };
+  return { github, get, status, webhook, sendWebhook, enabledAt, restart };
 }
